@@ -9,7 +9,7 @@ exec 2>/dev/null # Only the fixed phase result is public on failure.
    ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 &&
    ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]*$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[1-9][0-9]*$ &&
    ${PROOF_START:-} =~ ^[0-9]+$ && -z ${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${KUBECONFIG:-} ]] || exit 2
-case $1 in inputs|images|up|guard-plan-before|guard-plan-after|guard-image-before|guard-image-after|sdk-inputs|sdk-before|sdk-after|manifest-before|manifest-after|attest|equal|older|down) ;; *) exit 2;; esac
+case $1 in inputs|images|up|attest|equal|older|refusals|registry-inputs|registry-before|registry-after|down) ;; *) exit 2;; esac
 [[ ${OCC_DEVELOPMENT_CONTROL_PLANE:-} == kubernetes && ${OCC_DEVELOPMENT_COMPUTE_DRIVER:-} == kubernetes &&
    ${OCC_DEVELOPMENT_CONTAINER_ENGINE:-} == docker && ${OCC_DEVELOPMENT_SANDBOX_DRIVER:-} == openshell ]]
 validation=$(realpath -e "${GITHUB_WORKSPACE:?}/validation")

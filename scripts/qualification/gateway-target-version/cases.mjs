@@ -457,6 +457,72 @@ export async function runCase(which, mark) {
       assert.deepEqual(a.items, []);
     };
     await assertCleanup();
+    if (which === "refusals") {
+      mark("refusal-owned-namespace");
+      const label = "openclaw.dev/namespace=" + namespaceId;
+      const listed = JSON.parse(t.k("get", "namespaces", "-l", label, "-o", "json")).items;
+      assert.equal(listed.length, 1);
+      const tenant = listed[0].metadata;
+      assert.equal(tenant.labels["openclaw.dev/namespace"], namespaceId);
+      assert.match(tenant.uid, /^[a-f0-9-]{36}$/);
+      const ns = t.s.platformNamespace;
+      const worker = () =>
+        JSON.parse(t.k("get", "deployment", "openclaw-enterprise-worker", "-n", ns, "-o", "json"));
+      const saved = worker();
+      assert.match(saved.metadata.uid, /^[a-f0-9-]{36}$/);
+      const helper = join(src, "tests/helpers/gateway-import-version.ts");
+      const { verifyGatewayVersionRefusals } = await import(pathToFileURL(helper));
+      assert.equal(typeof verifyGatewayVersionRefusals, "function");
+      const policies = () =>
+        JSON.parse(t.k("get", "networkpolicies", "-n", tenant.name, "-o", "json"))
+          .items.map((p) => p.metadata.uid)
+          .sort();
+      const priorPolicies = policies();
+      mark("shipping-refusals");
+      try {
+        await verifyGatewayVersionRefusals({
+          occ,
+          root: home,
+          archive: file,
+          namespaceId,
+          url,
+          keyPath: key,
+          verifierPath,
+          sourceVersion: source,
+          targetVersion: target,
+          inventory,
+          assertCleanup,
+          kubectl: t.prefix,
+          environment: { PATH: env.PATH, HOME: home },
+          tenantNamespace: tenant.name,
+          platformNamespace: ns,
+        });
+      } catch (e) {
+        for (const marker of helperDiagnostics(e, helper))
+          console.log("Shipping refusals: " + marker);
+        throw e;
+      } finally {
+        assert.equal(
+          JSON.parse(t.k("get", "namespace", tenant.name, "-o", "json")).metadata.uid,
+          tenant.uid,
+        );
+        const current = worker();
+        assert.equal(current.metadata.uid, saved.metadata.uid);
+        assert.equal(current.spec.replicas, 1);
+        assert.equal(current.status.readyReplicas, 1);
+        assert.deepEqual(policies(), priorPolicies);
+        assert.deepEqual(await inventory(), before);
+        await assertCleanup();
+        assert.equal(await hash(file), digest);
+        console.log(
+          "Shipping refusals: worker restored; policy and inventories unchanged; measurement resources absent",
+        );
+      }
+      console.log(
+        "Shipping refusals: competing request refused without disclosing active identity; original request completed; isolation remedy and durable non-creation verified",
+      );
+      return;
+    }
     mark(which + "-observation-start");
     const check = evidence(t, which);
     const helper = join(src, "tests/helpers/gateway-import-version.ts");

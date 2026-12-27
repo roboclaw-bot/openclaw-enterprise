@@ -29,12 +29,11 @@ import {
   clusterTarget,
 } from "./context.mjs";
 import { stageRuntime, attestRegistryDetach, attestMountedRuntime } from "./runtime-manifest.mjs";
-import { sdkInputs, sdkRun } from "./sdk-wire.mjs";
+import { sdkInputs, sdkRun } from "./registry-pair.mjs";
 import { runCase } from "./cases.mjs";
 import { assertionLocation } from "./shipping-diagnostics.mjs";
 import { launch } from "./launch-diagnostics.mjs";
 import { inspectFailedInitialization } from "./failed-startup.mjs";
-import { upgradeGuard } from "./upgrade-guards.mjs";
 
 process.umask(0o077);
 let stage = "entry";
@@ -60,48 +59,59 @@ function inputs() {
     assert.equal(git(dir, "rev-parse", "HEAD^{tree}"), tree);
     cleanImageSource(dir);
   }
-  assert.equal(git(src, "rev-parse", "HEAD^"), "8d4508c4f6e0070db3e3755907009df54e537d4f");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1"), "002ce9c5c047b2162553dc1421469d49095c2b54");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1^1"), "cc682270357b34fa1374b0417ba3c86fcdaa990f");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1^1^1"), "9fc973d7de46cd0adf8c01cd3366ee5e69ac580c");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1^1^1^1"), "605eecef23f0bc878805a1beadb522f21e2e65b7");
+  assert.equal(git(src, "rev-parse", "HEAD^"), "a083e2e3cbf7b300836c547e224871902bd30438");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1"), "169d6af58a90b80eb23f62b03dbdacac6699d905");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1^"), "8d4508c4f6e0070db3e3755907009df54e537d4f");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1^1^1"), "002ce9c5c047b2162553dc1421469d49095c2b54");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1^1^1^1"), "cc682270357b34fa1374b0417ba3c86fcdaa990f");
   assert.equal(
     git(src, "rev-parse", "HEAD^1^1^1^1^1^1"),
-    "ddd32df8452c3747059ebc31fbe03d06de24ced7",
+    "9fc973d7de46cd0adf8c01cd3366ee5e69ac580c",
   );
   assert.equal(
     git(src, "rev-parse", "HEAD^1^1^1^1^1^1^1"),
-    "7c0c1e79b3b6ba40f2e0f92f1352f0608cc91585",
-  );
-  assert.equal(
-    git(src, "rev-parse", "HEAD^1^1^1^1^1^1^2"),
-    "364126c3dab8bb2e9c6ee19877822ae1df2e0722",
+    "605eecef23f0bc878805a1beadb522f21e2e65b7",
   );
   assert.equal(
     git(src, "rev-parse", "HEAD^1^1^1^1^1^1^1^1"),
+    "ddd32df8452c3747059ebc31fbe03d06de24ced7",
+  );
+  assert.equal(
+    git(src, "rev-parse", "HEAD^1^1^1^1^1^1^1^1^1"),
+    "7c0c1e79b3b6ba40f2e0f92f1352f0608cc91585",
+  );
+  assert.equal(
+    git(src, "rev-parse", "HEAD^1^1^1^1^1^1^1^1^2"),
+    "364126c3dab8bb2e9c6ee19877822ae1df2e0722",
+  );
+  assert.equal(
+    git(src, "rev-parse", "HEAD^1^1^1^1^1^1^1^1^1^1"),
     "a09d1a85386e8373e11a93bb016aad3713b892fc",
   );
   for (const [path, blob] of Object.entries({
     "apps/controller/src/worker.ts": "4c75cfc42f9902c79a36085f4a803943abdc34e8",
     "apps/controller/src/drivers/compute/ownership-failure.ts":
-      "b7a1c85a99cecfb760eec9356e44dd9d0af12348",
+      "f3c02f25c1c990d9ffeea79cdde3884352a8b16c",
     "apps/controller/src/drivers/compute/kubernetes/gateway-version.ts":
-      "8c0b8c9a6fc8b601a4577499997af1cc1fbf0fe1",
+      "dec5a29289abc9e371545ec116307db4aa80ab03",
     "apps/controller/src/drivers/compute/kubernetes/gateway-version-image.ts":
-      "5015689d166a718d5539b7efc31afb856703c1c4",
+      "18ba69d42943f1f4fd8f1fd7a79a60f4b9c7ae90",
     "scripts/ci/k3d-quickstart/loopback-image-registry.ts":
       "746fd7150ad15469a0e90309eb1ae10018a02c91",
     "internal/occdev/registry_k3d.go": "de174620c5cca4f672742c36108448d1b69f6322",
     "tests/helpers/gateway-import-version.ts": env.HELPER_BLOB,
     "deploy/helm/openclaw-enterprise": env.CHART_TREE,
-    "packages/occ/src/state/postgres-work-queue.ts": "5f2c99ed231b2f7beff5795f6ccbc37890599a7d",
+    "packages/occ/src/state/postgres-work-queue.ts": "5b94b8c8212d136df76752c6a389388060f10101",
     "tests/integration/postgres-migration-compatibility.test.mjs":
-      "8d9891e4c0927917e6a6157ca2fdd9f48f074e28",
+      "cbd1399c48c33646fd52d4e38dfbeeeb4da0f46d",
     migrations: "c1f7d47476f50fdfcaca6fbb3db159aa3910a35f",
     "migrations/meta/_canonical-history.json": "b9197b7e1634579a25aecca4a2224043b060719d",
     "scripts/migration-history.mjs": "a8c3f347f47c143d50120848c79ff5bdc00f7a8c",
     "migrations/0166_gateway_version_checks.sql": "15366291522c614773a3ec79a87a6482beda72f3",
     "migrations/meta/_journal.json": "2ab1180240968fef1a1f36282b62998b7898d3b5",
+    "tests/conformance/kubernetes-client.test.ts": "2ab0522208d67402edf6dc6ccaf347ca8b7c8d12",
+    "tests/integration/dev-up-openshell-k3d-real.test.mjs":
+      "c5ebde88a814999078028050011dc8a0e63b0d17",
   })) {
     assert.match(blob, /^[0-9a-f]{40}$/);
     assert.equal(git(src, "rev-parse", "HEAD:" + path), blob);
@@ -462,24 +472,17 @@ try {
     case "up":
       await up();
       break;
-    case "guard-plan-before":
-    case "guard-plan-after":
-    case "guard-image-before":
-    case "guard-image-after":
-      upgradeGuard(phase, mark);
-      break;
-    case "sdk-inputs":
+    case "registry-inputs":
       await sdkInputs(mark);
       break;
-    case "sdk-before":
-    case "sdk-after":
-    case "manifest-before":
-    case "manifest-after":
+    case "registry-before":
+    case "registry-after":
       sdkRun(phase, mark);
       break;
     case "attest":
       attest();
       break;
+    case "refusals":
     case "equal":
     case "older":
       await runCase(phase, mark);
