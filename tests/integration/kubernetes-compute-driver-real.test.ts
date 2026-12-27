@@ -224,10 +224,23 @@ test(
       unavailable,
     );
     assert.notEqual(await prepare(), original);
-    await assert.rejects(
-      driver.cleanupGatewayVersion({ ...input, placementReceipt: receipt }),
-      unavailable,
-    );
+    const replacement = JSON.parse(await kubectl("create", "-f", file, "-o", "json")).metadata.uid;
+    assert.ok(typeof replacement === "string" && replacement !== uid);
+    // Neither a known prior UID nor an unresolved CREATE permits adopting this Job.
+    for (const prior of [{ creationReceipt: uid }, {}]) {
+      await assert.rejects(
+        driver.cleanupGatewayVersion({
+          ...prior,
+          namespaceId: owner.id,
+          checkId,
+          signal: context.signal,
+          placementReceipt: receipt,
+          recordCreation: async () => assert.fail("must not record a foreign Job"),
+        }),
+        unavailable,
+      );
+      assert.equal((await resource("job", name, tenant)).metadata.uid, replacement);
+    }
   },
 );
 

@@ -12458,6 +12458,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     readonly namespaceId: string;
     readonly checkId: string;
     readonly signal: AbortSignal;
+    readonly placementReceipt?: string;
     readonly creationReceipt?: string;
     readonly recordCreation: (receipt: string | null) => Promise<void>;
     readonly beginCreation?: (placementReceipt: string) => Promise<void>;
@@ -12502,6 +12503,14 @@ export class KubernetesComputeDriver implements ComputeDriver {
       ...input,
       ...clients,
       requirePlacement,
+      recordCreation: async (uid: string | null) => {
+        // Recheck after observing the Job: a namesake Namespace could have replaced
+        // the one checked at cleanup entry. DELETE is fenced by this observed Job UID.
+        if (uid !== null) {
+          await requirePlacement(dispatchPlacement ?? input.placementReceipt);
+        }
+        await input.recordCreation(uid);
+      },
       ...(this.options.images.gatewayManifestBase64 === undefined
         ? {}
         : { gatewayManifestBase64: this.options.images.gatewayManifestBase64 }),

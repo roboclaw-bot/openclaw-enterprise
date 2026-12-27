@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/33467500-7736-4c5a-ba0b-9635105a9cb2
+last_updated_session: authoring-run/31f0b24b-dbe2-4b51-a6cd-20cec4a1cf4d
 ---
 
 # Gateway backup check and credential preparation flow
@@ -245,9 +245,11 @@ evidence. The Pod must report the manifest or its verified config digest.
 Before CREATE, the worker reauthorizes and atomically records intent and Compute's
 placement receipt ([0167](../../migrations/0167_gateway_version_placements.sql)).
 Compute hashes the `kube-system` UID and tenant Namespace name and UID. It checks
-placement before gate release, before deletion and after cleanup readback. Drift,
+placement after observing a Job and before recording its UID, at gate release,
+and after UID-fenced cleanup. Drift,
 missing evidence or an unavailable Namespace leaves cleanup pending, even with
-a Job UID. Settle legacy inspections on their original target before upgrading.
+a Job UID. Both migration preflight and apply refuse outstanding legacy dispatch.
+Settle it on its original target before upgrading; no placement is backfilled.
 A deferred constraint prevents unbound dispatch.
 
 HTTP 401 confirms rejection. HTTP 403/422 needs a matching Kubernetes failure
@@ -286,6 +288,8 @@ retains the initial refusal in `reasonCode` if measurement failed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 15:35: Trace placement rechecks and legacy upgrade refusal (authoring-run/31f0b24b-dbe2-4b51-a6cd-20cec4a1cf4d - afc1fb06b94d2c4841927fc9c7e290d3a52a7ae9)
 
 - 2026-12-27 15:02: Bind inspection cleanup to the original target (authoring-run/33467500-7736-4c5a-ba0b-9635105a9cb2 - 41301b1df58b95ba092ca849199b10541830c221)
 
