@@ -59,11 +59,17 @@ function inputs() {
     assert.equal(git(dir, "rev-parse", "HEAD^{tree}"), tree);
     cleanImageSource(dir);
   }
-  assert.equal(git(src, "rev-parse", "HEAD^"), "ddd32df8452c3747059ebc31fbe03d06de24ced7");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1"), "7c0c1e79b3b6ba40f2e0f92f1352f0608cc91585");
-  assert.equal(git(src, "rev-parse", "HEAD^1^2"), "364126c3dab8bb2e9c6ee19877822ae1df2e0722");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1^1"), "a09d1a85386e8373e11a93bb016aad3713b892fc");
+  assert.equal(git(src, "rev-parse", "HEAD^"), "605eecef23f0bc878805a1beadb522f21e2e65b7");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1"), "ddd32df8452c3747059ebc31fbe03d06de24ced7");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1^1"), "7c0c1e79b3b6ba40f2e0f92f1352f0608cc91585");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1^2"), "364126c3dab8bb2e9c6ee19877822ae1df2e0722");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1^1^1"), "a09d1a85386e8373e11a93bb016aad3713b892fc");
   for (const [path, blob] of Object.entries({
+    "apps/controller/src/worker.ts": "4c75cfc42f9902c79a36085f4a803943abdc34e8",
+    "apps/controller/src/drivers/compute/ownership-failure.ts":
+      "b7a1c85a99cecfb760eec9356e44dd9d0af12348",
+    "apps/controller/src/drivers/compute/kubernetes/gateway-version.ts":
+      "97d1d6f181d85b09e9442f3cf2b3257e2cf3fe85",
     "apps/controller/src/drivers/compute/kubernetes/gateway-version-image.ts":
       "5015689d166a718d5539b7efc31afb856703c1c4",
     "scripts/ci/k3d-quickstart/loopback-image-registry.ts":
@@ -228,6 +234,7 @@ function attest() {
       ),
     );
   }
+  const workers = [];
   for (const role of ["api", "worker"]) {
     mark("live-" + role);
     const ns = s.platformNamespace;
@@ -265,6 +272,25 @@ function attest() {
       pinned(pick(p.spec), status.imageID, v.config);
       mark("mounted-runtime-" + role);
       attestMountedRuntime(t, p.metadata.name, role);
+      if (role === "worker") {
+        const owner = rs.find((x) =>
+          p.metadata.ownerReferences?.some(
+            (r) => r.kind === "ReplicaSet" && r.controller && r.uid === x.metadata.uid,
+          ),
+        );
+        assert.ok(owner && status.containerID && status.imageID && p.metadata.uid);
+        workers.push({
+          deploymentUid: d.metadata.uid,
+          rs: owner.metadata.name,
+          rsUid: owner.metadata.uid,
+          pod: p.metadata.name,
+          podUid: p.metadata.uid,
+          containerId: status.containerID,
+          imageId: status.imageID,
+          restarts: status.restartCount,
+          image: v.controller,
+        });
+      }
     }
   }
   mark("migration-0166");
@@ -337,7 +363,8 @@ function attest() {
   const rows = cli("namespace", "list").filter((x) => x.name === "default" && x.status === "ready");
   assert.equal(rows.length, 1);
   assert.match(rows[0].id, /^[A-Za-z0-9_-]+$/);
-  save(join(root, "binding.json"), { namespaceId: rows[0].id, targetVersion: p.version });
+  assert.ok(workers.length > 0 && workers.length <= 8);
+  save(join(root, "binding.json"), { namespaceId: rows[0].id, targetVersion: p.version, workers });
   console.log(
     "Target version: API and worker image IDs verified; candidate migration completed; installed target 2026.12.14",
   );

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { helperDiagnostics, lifecycle } from "./shipping-diagnostics.mjs";
+import { caseObjects, observedPredicates, workerWindow } from "./worker-evidence.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { join } from "node:path";
@@ -243,7 +244,10 @@ function evidence(t, which) {
     assert.match(a.metadata.resourceVersion, /^\d+$/);
     return a.metadata.resourceVersion;
   });
-  return (verify = true) => {
+  const binding = json(join(root, "binding.json")),
+    images = imageInputs();
+  const worker = workerWindow(t, binding, which);
+  function capture() {
     const history = bases.map((p, i) =>
       get(p + "?" + label + "&watch=1&timeoutSeconds=3&resourceVersion=" + start[i])
         .trim()
@@ -253,9 +257,9 @@ function evidence(t, which) {
     );
     for (const list of history)
       assert.ok(list.every((e) => ["ADDED", "MODIFIED", "DELETED", "BOOKMARK"].includes(e.type)));
-    for (const marker of lifecycle(history, t.node))
-      console.log("Shipping " + which + ": " + marker);
-    if (!verify) return;
+    return history;
+  }
+  function strict(history) {
     const jobs = history[0].filter((e) => e.type === "ADDED").map((e) => e.object);
     assert.equal(jobs.length, 1);
     const job = jobs[0],
@@ -321,6 +325,55 @@ function evidence(t, which) {
     assert.ok(
       [r.id, ...r.repoDigests, ...r.repoDigests.map((x) => x.split("@").at(-1))].includes(observed),
     );
+  }
+  return () => {
+    const say = (m) => console.log("Shipping " + which + ": " + m);
+    let h,
+      objects,
+      strictOK = false,
+      workerOK = false,
+      details = false;
+    try {
+      h = capture();
+    } catch {
+      say("resource-history=unavailable");
+    }
+    if (h) {
+      try {
+        for (const marker of lifecycle(h, t.node)) say(marker);
+      } catch {
+        say("lifecycle=unavailable");
+      }
+      try {
+        objects = caseObjects(h, binding.namespaceId);
+        for (const marker of observedPredicates(
+          objects,
+          binding.targetVersion,
+          images.mirror.split("@").at(-1),
+          images.runtimeConfig,
+        ))
+          say(marker);
+        details = true;
+      } catch {
+        say("terminal-predicates=unverified");
+      }
+      try {
+        strict(h);
+        strictOK = true;
+        say("strict-job-and-pod-evidence=verified");
+      } catch {
+        say("strict-job-and-pod-evidence=not-verified");
+      }
+    }
+    try {
+      // An ambiguous Job identity is not a license to attribute a log by time.
+      assert.ok(objects);
+      const events = worker(objects.id);
+      workerOK = events.some((v) => v === "code=GATEWAY_VERSION_CHECKED; outcome=success");
+    } catch {
+      say("worker-completion=unattributed");
+    }
+    return { strictOK, workerOK, details };
   };
 }
 export async function runCase(which, mark) {
@@ -419,11 +472,7 @@ export async function runCase(which, mark) {
     } catch (error) {
       for (const marker of helperDiagnostics(error, helper))
         console.log("Shipping " + which + ": " + marker);
-      try {
-        check(false);
-      } catch {
-        console.log("Shipping " + which + ": resource-history=unavailable");
-      }
+      check(); // Same strict evidence, even when the shipping CLI fails.
       try {
         assert.deepEqual(await inventory(), before);
         console.log("Shipping " + which + ": inventories=unchanged");
@@ -440,7 +489,10 @@ export async function runCase(which, mark) {
     }
     console.log("Shipping " + which + ": unchanged helper returned success");
     mark(which + "-job-identity");
-    check(true);
+    const observed = check();
+    assert.ok(observed.details && observed.strictOK);
+    mark(which + "-worker-receipt");
+    assert.ok(observed.workerOK);
     await assertCleanup();
     assert.deepEqual(await inventory(), before);
     assert.equal(await hash(file), digest);
