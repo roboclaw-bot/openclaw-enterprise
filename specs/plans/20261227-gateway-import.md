@@ -21,22 +21,24 @@ Attach is not part of this plan.
 
 ### 1. Check the target version without uploading
 
-The CLI, API, queue and Kubernetes worker now compare the locally verified
-backup version with the installed target package. Interruption, expiry and
-image-change tests remain open. See the [source-backed flow](../../docs/flows/gateway-import.md#6-measure-the-target-without-uploading).
-
-- Implement [the version check](../rfcs/20261227-gateway-import.md#check-versions-without-uploading)
-  separately from the archive preview. Verify locally before dispatch. Let the
-  operator retain the request ID for retry. Reject extra fields and invalid
-  versions. Never send the archive, its path, a client-selected image or a command.
-- Register the Namespace POST and GET in [the API](../../packages/contracts/src/api/routes.ts).
-  Use the existing IAM Driver and audit admission, dispatch, denials and outcomes
-  without request contents. Scope reads to the same Installation, Namespace and
-  actor. Recheck both create grants and Namespace readiness. Keep GET read-only.
+- The [CLI and worker](../../docs/flows/gateway-import.md#6-measure-the-target-without-uploading)
+  compare versions without upload. Keep the request ID for retries. Accept only
+  that ID and version. Audit admission, dispatch, denials and outcomes without
+  contents. Keep GET read-only. Recheck both create grants, actor, Installation
+  and Namespace readiness. The following recovery changes remain proposals.
 - Extend [durable work](../../packages/occ/src/controller-work.ts) with a pre-Agent
   check. Under the Namespace lock, return the same handle on an exact replay,
-  conflict on changed input and bound concurrent checks. Expire results after
-  15 minutes. Refuse expired handles. Never turn a retry into provisioning.
+  conflict on changed input and enforce one execution and at most two unsettled
+  checks per Namespace in persistence. Under the current lease and Namespace
+  lock, atomically make recovered started work cleanup-only, invalidate the old
+  claim and save its permanent slot disposition. Forbid redispatch and gate
+  release. Free the slot early only if no UID was recorded before first takeover.
+  A known UID retains the slot until verified cleanup because a gate update can
+  be in flight. Late UID discovery and another crash cannot reclaim a freed slot.
+  Retain reconciliation after result expiry at 15 minutes. Two unsent CREATEs
+  can block admission indefinitely: advise operator investigation without exposing
+  another request or suggesting expiry clears it. Replay returns cleanup pending,
+  a terminal interrupted refusal after cleanup, or expiry. Never execute again.
 - Add optional [Compute](../../packages/contracts/src/drivers/compute/index.ts)
   measurement and cleanup. The [worker](../../apps/controller/src/worker.ts)
   owns the lease. Kubernetes Compute uses the configured Dedicated Gateway digest,
@@ -44,18 +46,28 @@ image-change tests remain open. See the [source-backed flow](../../docs/flows/ga
   OpenClaw package version, not archived files. Use a read-only root, no network,
   no service account token and no credential mounts. Bound time, retries and
   output. Accept only a successful result from the owned Job and exact Pod.
+  Before CREATE, require admission that preserves scheduling gates and persist
+  opaque cleanup evidence bound to the original physical placement. Compute
+  must verify that placement on every cleanup attempt; absence on a different
+  target cannot settle work. Refuse placements without these guarantees.
   Verify the observed image identity. Reject missing, mutable or changed images
   at dispatch and before reporting. Never expose helper logs.
-- For a local k3d import, read the exact platform manifest from containerd by
-  digest before writing the Installation. The local image alias may have no
-  registry. Pass at most 64 KiB of raw bytes as canonical Base64 in the optional
-  Kubernetes Compute setting `images.gatewayManifestBase64`. Do not take this
-  field from the archive or API. Check its SHA-256 against the configured image
-  digest in Compute. Apply the same format and observed image checks as for
-  anonymous HTTPS registry metadata. Refuse invalid inline evidence without
-  a registry fallback. Verify the offline path and rejection of stale evidence.
+- Offline k3d uses [Compute's platform manifest](../rfcs/20261227-gateway-import.md#driver-contracts).
+  Take at most 64 KiB from containerd by digest. Verify canonical Base64,
+  reject stale evidence without registry fallback and check the observed image.
+  Only the Installation supplies manifest bytes. Check SHA-256 in Compute.
 - Reconcile cleanup by identity on failure, success, expiry and worker restart.
-  Do not publish a match before verified cleanup. Test the CLI on a disposable
+  Record the UID under the valid lease before releasing a scheduling gate.
+  A lease check cannot cancel an in-flight Kubernetes update. Keep absent
+  readback unresolved. Retire cleanup only after confirmed rejection or verified
+  UID-based deletion and Pod removal. Never retry CREATE during cleanup. Test
+  interruption before send, late CREATE after takeover, second-check progress,
+  old replay, the two-unsettled bound, and known-UID retention during a delayed
+  gate update. Crash again after recording a late UID while another request owns
+  the execution slot; recovery must not reclaim that slot. Verify placement
+  drift cannot produce false cleanup. Use queue retry delays and fair claim order.
+  Publish no terminal comparison or refusal before verified cleanup or confirmed
+  non-creation. Test the CLI on a disposable
   stack before creating an Agent. Use real equal and older releases. Check refusal
   with both versions and a remedy, a revoked grant, wrong actor, changed image,
   lost reply, expired handle and cleanup after interruption. Verify unchanged
@@ -227,24 +239,18 @@ not a compilation error or skipped case.
 
 ## Delivery record
 
-[Target version check](../../docs/guides/cli.md#compare-the-target-package-before-uploading):
-[OpenShell k3d verification](https://github.com/roboclaw-bot/openclaw-enterprise/actions/runs/52116542803/job/161151346898)
-matched a 2026.12.14 archive and refused a 2026.12.6 archive against a measured
-2026.12.14 target. Both checks waited for Pod and Job completion. Agent and
-Source inventories stayed unchanged. No upload or restore occurred.
+[Target comparison](../../docs/guides/cli.md#compare-the-target-package-before-uploading)
+[matched 2026.12.14 and refused 2026.12.6](https://github.com/roboclaw-bot/openclaw-enterprise/actions/runs/52116542803/job/161151346898)
+on OpenShell k3d. Both checks waited for Pod and Job completion. Agent and
+Source inventories stayed unchanged. Verify interruption, expiry and image changes separately.
 
-[Read-only check](../../internal/occcli/agent_import.go): the [CLI](../../docs/guides/cli.md#check-a-gateway-backup) verifies a local archive and reads target capabilities. The [check and settings preview](../../docs/flows/gateway-import.md) do not authorize upload, verify the target version or satisfy AC-1 through AC-3. Provisioning and restoration remain open.
-
-[Settings preview](../../docs/guides/cli.md#preview-agent-settings) submits an unsaved draft for validation. It supports a single JSON configuration, not includes. It does not persist a preview or authorize apply. The target must still verify the archive and runtime before provisioning.
-
-[Prepare a Source](../../docs/guides/cli.md#prepare-one-openai-credential-source) with a fresh project key or check a ready OpenAI Source. Enrollment does not recover archived sign-ins, save a Configuration or bind the Source. Settings preview checks the operator’s permission to use a ready Source, not model compatibility.
-
-[Local workspace review](../../docs/guides/cli.md#review-workspace-files-locally) reports candidate digests and proposed destinations without uploading or activating files. The [OpenShell integration](../../tests/integration/dev-up-openshell-k3d-real.test.mjs) checks a nested document, inactive instructions, a destination collision and a custom workspace. [The read-only check passed on k3d](https://github.com/roboclaw-bot/openclaw-enterprise/actions/runs/52091852709/job/161072235358). File approval and Sandbox delivery remain open.
-
-No migration proof yet. With each implementation change, update the affected
-[CLI](../../docs/reference/cli.md), [Compute](../../docs/reference/drivers/compute.md),
-[provisioning flow](../../docs/flows/agent-provisioning.md), operator guide,
-OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
+[Local checks](../../docs/guides/cli.md#check-a-gateway-backup) verify the archive and target capabilities.
+[Settings preview](../../docs/guides/cli.md#preview-agent-settings) validates an unsaved draft from one JSON file without includes.
+[Source preparation](../../docs/guides/cli.md#prepare-one-openai-credential-source) checks or enrolls an OpenAI Source without binding it.
+Preview checks permission, not model compatibility.
+[Workspace review](../../docs/guides/cli.md#review-workspace-files-locally)
+[passed on k3d](https://github.com/roboclaw-bot/openclaw-enterprise/actions/runs/52091852709/job/161072235358).
+It reports digests and destinations without approving files. No migration proof yet.
 
 ## Manual Notes
 
@@ -252,6 +258,8 @@ OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
 
 ## Changelog
 
+- 2026-12-27: Record pending recovery work at `b4bdfc4e142d`.
+- 2026-12-27: Propose cleanup-only recovery after inspecting `169d6af58a90`.
 - 2026-12-27 10:25 UTC: Separate package measurement from archive preview before changing Compute.
 
 - 2026-12-27 05:58 UTC: Specify the archive digest and complete import request after review of `ec958d9d9490`.
