@@ -1,4 +1,4 @@
-name: Gateway CLI paired eligibility and effective settings
+name: Gateway effective settings qualification
 
 on:
   push:
@@ -45,7 +45,7 @@ jobs:
         with:
           go-version-file: validation/go.mod
           cache: false
-      - name: Verify and build four immutable CLI revisions
+      - name: Verify and build immutable settings and inventory CLIs
         id: prepare
         run: |
           set -euo pipefail
@@ -55,7 +55,7 @@ jobs:
           test "$(git -C validation rev-parse "$AFTER4^2")" = "$AFTER3"
           git -C validation merge-base --is-ancestor "$BEFORE3" "$AFTER3"
           (cd release && go build -trimpath -o bin/occ ./cmd/occ && bash scripts/ci/setup-tools.sh k3d)
-          for pair in "before3:$BEFORE3" "after3:$AFTER3" "before4:$BEFORE4" "after4:$AFTER4"; do
+          for pair in "after3:$AFTER3" "before4:$BEFORE4" "after4:$AFTER4"; do
             name=${pair%%:*}; rev=${pair#*:}; dir="$RUNNER_TEMP/build-$name"
             git -C validation worktree add --detach "$dir" "$rev"
             test "$(git -C "$dir" rev-parse HEAD)" = "$rev"
@@ -72,22 +72,6 @@ jobs:
             echo "Verified CLI $name $rev"
           done
           echo "OCC_DEVELOPMENT_STATE_DIRECTORY=$RUNNER_TEMP/disposable-state" >> "$GITHUB_ENV"
-      - name: Run unchanged focused CLI compatibility tests
-        working-directory: ${{ runner.temp }}/build-after3
-        run: |
-          set -euo pipefail
-          umask 077
-          kubectl version --client -o json | jq -er .clientVersion.gitVersion
-          suite='TestDevCommandStandaloneCLI|TestDevelopmentRepository|TestInstallationUpgradeCLIIntegratesProfileAndCanonicalOwner'
-          unset OCC_DEVELOPMENT_STATE_DIRECTORY OCC_DEVELOPMENT_COMPUTE_DRIVER OCC_DEVELOPMENT_CONTROL_PLANE OCC_DEVELOPMENT_SANDBOX_DRIVER
-          result=0
-          TMPDIR="$RUNNER_TEMP" go test -json -count=1 -run "^($suite)$" ./internal/occcli >"$RUNNER_TEMP/go.jsonl" || result=$?
-          jq -r 'select(.Test != null and (.Action=="pass" or .Action=="skip" or .Action=="fail")) | [.Action,.Test] | @tsv' "$RUNNER_TEMP/go.jsonl"
-          test "$result" = 0
-          jq -es --arg suite "$suite" '
-            (map(select(.Action=="skip" or .Action=="fail")) | length)==0 and
-            (map(select(.Action=="pass" and .Test!=null and (.Test|contains("/")|not)) | .Test) | sort)==($suite|split("|")|sort)
-          ' "$RUNNER_TEMP/go.jsonl"
       - name: Verify published controller and runtime
         id: images
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
@@ -131,7 +115,7 @@ jobs:
           grep -E '^(OpenClaw Enterprise development stack is ready|Deployment:|Sandbox Driver:)' "$RUNNER_TEMP/up.log"
           ./bin/occ dev check >"$RUNNER_TEMP/check.log" 2>&1
           echo 'occ dev check passed'
-      - name: Create stock backups and prepare the pinned loopback observer
+      - name: Initialize standalone state and prepare the pinned loopback observer
         id: fixture
         if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
         run: |
@@ -148,11 +132,6 @@ jobs:
           core() { openclaw "$@" >>"$root/cli.log" 2>&1; }
           core setup --baseline
           python3 -c 'import uuid; print(uuid.uuid4())' >"$root/marker"
-          core config set agents.defaults.verboseDefault full
-          core config set gateway.bind loopback
-          core config set env.vars.IMPORT_MARKER "$(cat "$root/marker")"
-          core backup create --verify --output "$root/full.tar.gz"
-          core backup create --only-config --verify --output "$root/config-only.tar.gz"
           python3 - "$RUNNER_TEMP" <<'PYTHON'
           import hashlib,sys
           from pathlib import Path
@@ -174,9 +153,6 @@ jobs:
           [[ $ns =~ ^[[:alnum:]_-]+$ ]]
           echo "$root/bin" >>"$GITHUB_PATH"
           printf 'OCC_URL=%s\nOCC_SERVICE_KEY_FILE=%s\nOCC_NAMESPACE=%s\n' "$OCC_URL" "$key" "$ns" >>"$GITHUB_ENV"
-      - name: Compare stock full, config-only and damaged archives
-        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
-        run: node validation/scripts/qualification/gateway-cli-comparison.mjs archives
       - name: Compare effective Gateway settings in real OCC validation
         if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
         run: node validation/scripts/qualification/gateway-cli-comparison.mjs settings

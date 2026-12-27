@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -118,18 +118,50 @@ async function main() {
       console.log("after3: damaged backup refused; stdout empty, filename absent");
     } else {
       assert.equal(process.argv[2], "settings");
-      stage = "set-default-model";
-      await core("config", "set", "agents.defaults.model", "openai/gpt-5.1");
-      stage = "set-main-entry-strict-json";
-      await core(
-        "config",
-        "set",
-        "agents.entries.main",
-        JSON.stringify({ verboseDefault: "off", model: { fallbacks: ["openai/gpt-5.2"] } }),
-        "--strict-json",
+      // A standalone Gateway supports an explicitly authored JSON config. Keep the
+      // real baseline state, but never open or replace its generated configuration.
+      stage = "author-settings-config";
+      const sourceDir = join(root, "authored");
+      await mkdir(sourceDir, { mode: 0o700 });
+      const config = join(sourceDir, "openclaw.json");
+      const defaultModel = "openai/gpt-5.1";
+      const mainModel = { fallbacks: ["openai/gpt-5.2"] };
+      await writeFile(
+        config,
+        JSON.stringify({
+          agents: {
+            defaults: { verboseDefault: "full", model: defaultModel },
+            entries: { main: { verboseDefault: "off", model: mainModel } },
+          },
+          gateway: { mode: "local", bind: "loopback" },
+          env: { vars: { IMPORT_MARKER: marker } },
+        }),
+        { mode: 0o600, flag: "wx" },
+      );
+      const authored = (...args) =>
+        exec("openclaw", args, {
+          ...options,
+          env: { ...env, OPENCLAW_CONFIG_PATH: config },
+        });
+      stage = "validate-authored-config";
+      assert.equal(JSON.parse((await authored("config", "file", "--json")).stdout).path, config);
+      await authored("config", "validate");
+      stage = "readback-authored-settings";
+      const setting = async (name) =>
+        JSON.parse((await authored("config", "get", name, "--json")).stdout);
+      assert.equal(await setting("agents.defaults.verboseDefault"), "full");
+      assert.equal(await setting("agents.defaults.model"), defaultModel);
+      assert.equal(await setting("agents.entries.main.verboseDefault"), "off");
+      assert.deepEqual(await setting("agents.entries.main.model"), mainModel);
+      console.log(
+        "Standalone schema and readback verified the main override and nonempty fallback",
       );
       stage = "create-main-backup";
-      await core("backup", "create", "--verify", "--output", overridden);
+      await authored("backup", "create", "--verify", "--output", overridden);
+      const receipt = JSON.parse((await authored("backup", "verify", overridden, "--json")).stdout);
+      assert.equal(receipt.ok, true);
+      assert.equal(receipt.sqliteInventoryVerified, true);
+      assert.equal(receipt.symlinkCount, 0);
       const { observeGatewayDraft } = await import(
         pathToFileURL(join(e.RUNNER_TEMP, "pinned-observer.mjs")).href
       );
