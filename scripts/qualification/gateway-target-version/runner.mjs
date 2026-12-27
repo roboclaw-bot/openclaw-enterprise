@@ -59,33 +59,41 @@ function inputs() {
     assert.equal(git(dir, "rev-parse", "HEAD^{tree}"), tree);
     cleanImageSource(dir);
   }
-  assert.equal(git(src, "rev-parse", "HEAD^"), "a083e2e3cbf7b300836c547e224871902bd30438");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1"), "169d6af58a90b80eb23f62b03dbdacac6699d905");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1^"), "8d4508c4f6e0070db3e3755907009df54e537d4f");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1^1^1"), "002ce9c5c047b2162553dc1421469d49095c2b54");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1^1^1^1"), "cc682270357b34fa1374b0417ba3c86fcdaa990f");
+  assert.equal(git(src, "rev-parse", "HEAD^"), "b4bdfc4e142d2e650505988dc6e7c13657746fd8");
+  assert.equal(
+    git(src, "diff", "--name-only", "HEAD^", "HEAD"),
+    "tests/helpers/gateway-import-version.ts",
+  );
+  assert.equal(git(src, "rev-parse", "HEAD^1^"), "a083e2e3cbf7b300836c547e224871902bd30438");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1^1"), "169d6af58a90b80eb23f62b03dbdacac6699d905");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1^1^"), "8d4508c4f6e0070db3e3755907009df54e537d4f");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1^1^1^1"), "002ce9c5c047b2162553dc1421469d49095c2b54");
   assert.equal(
     git(src, "rev-parse", "HEAD^1^1^1^1^1^1"),
-    "9fc973d7de46cd0adf8c01cd3366ee5e69ac580c",
+    "cc682270357b34fa1374b0417ba3c86fcdaa990f",
   );
   assert.equal(
     git(src, "rev-parse", "HEAD^1^1^1^1^1^1^1"),
-    "605eecef23f0bc878805a1beadb522f21e2e65b7",
+    "9fc973d7de46cd0adf8c01cd3366ee5e69ac580c",
   );
   assert.equal(
     git(src, "rev-parse", "HEAD^1^1^1^1^1^1^1^1"),
-    "ddd32df8452c3747059ebc31fbe03d06de24ced7",
+    "605eecef23f0bc878805a1beadb522f21e2e65b7",
   );
   assert.equal(
     git(src, "rev-parse", "HEAD^1^1^1^1^1^1^1^1^1"),
-    "7c0c1e79b3b6ba40f2e0f92f1352f0608cc91585",
-  );
-  assert.equal(
-    git(src, "rev-parse", "HEAD^1^1^1^1^1^1^1^1^2"),
-    "364126c3dab8bb2e9c6ee19877822ae1df2e0722",
+    "ddd32df8452c3747059ebc31fbe03d06de24ced7",
   );
   assert.equal(
     git(src, "rev-parse", "HEAD^1^1^1^1^1^1^1^1^1^1"),
+    "7c0c1e79b3b6ba40f2e0f92f1352f0608cc91585",
+  );
+  assert.equal(
+    git(src, "rev-parse", "HEAD^1^1^1^1^1^1^1^1^1^2"),
+    "364126c3dab8bb2e9c6ee19877822ae1df2e0722",
+  );
+  assert.equal(
+    git(src, "rev-parse", "HEAD^1^1^1^1^1^1^1^1^1^1^1"),
     "a09d1a85386e8373e11a93bb016aad3713b892fc",
   );
   for (const [path, blob] of Object.entries({

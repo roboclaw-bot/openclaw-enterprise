@@ -1,3 +1,4 @@
+import { resolutionControl } from "./module-control.mjs";
 import assert from "node:assert/strict";
 import { assertionLocation, helperDiagnostics, lifecycle } from "./shipping-diagnostics.mjs";
 import { caseObjects, observedPredicates, workerWindow } from "./worker-evidence.mjs";
@@ -480,7 +481,13 @@ export async function runCase(which, mark) {
           .sort();
       const priorPolicies = policies();
       mark("shipping-refusals");
-      const finishTrace = observe(occ, t.prefix);
+      const attestedWorkers = json(join(root, "binding.json")).workers;
+      assert.equal(attestedWorkers.length, 1);
+      const moduleControl = resolutionControl(t, attestedWorkers[0], worker);
+      const finishTrace = observe(occ, t.prefix, (marker) => {
+        console.log("Refusal diagnostic: " + marker);
+        moduleControl.observe(marker);
+      });
       let trace;
       try {
         await verifyGatewayVersionRefusals({
@@ -505,6 +512,7 @@ export async function runCase(which, mark) {
         throw e;
       } finally {
         trace = finishTrace();
+        moduleControl.report();
         assert.equal(
           JSON.parse(t.k("get", "namespace", tenant.name, "-o", "json")).metadata.uid,
           tenant.uid,
