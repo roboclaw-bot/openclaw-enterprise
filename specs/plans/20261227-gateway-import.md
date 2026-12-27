@@ -14,7 +14,7 @@ rfc: ../rfcs/20261227-gateway-import.md
 
 An operator previews a full backup, resolves credentials and creates a new
 Agent. Its first start must preserve the reviewed sessions and workspace
-without importing the old Gateway's authority. See [AC-1 through AC-3](../rfcs/20261227-gateway-import.md#acceptance-criteria).
+without importing the old Gateway's authority. See [AC-1 through AC-3 and AC-5 through AC-6](../rfcs/20261227-gateway-import.md#acceptance-criteria).
 Attach is not part of this plan.
 
 ## Implementation
@@ -33,6 +33,13 @@ Attach is not part of this plan.
   placements before upload. Keep storage and helper execution inside
   [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts).
   Use an isolated Job without a service account token or network access.
+- Before receiving data, require the [protected staging contract](../rfcs/20261227-gateway-import.md#protect-the-archive-and-every-temporary-copy).
+  Give the Job a read-only root and a per-import encrypted volume. Resolve
+  `os.tmpdir()`, the restore target, home and database scratch under that mount.
+  Verify that extraction and conversion cannot fall back to node storage.
+  Count the archive, expanded snapshots, journals and outputs together. Test
+  quota exhaustion, cleanup after a killed Job and expired unclaimed previews.
+  The worker must reconcile abandoned volumes and keys (AC-6).
 - Verify and inspect the same immutable bytes with the target runtime. Return
   a report for incompatible versions, incomplete inventories and unsupported
   layouts. Expire private staging even if the caller disconnects. Prove AC-2
@@ -47,11 +54,37 @@ Attach is not part of this plan.
   Check each Source's Namespace, permissions, provider and intended use. Require
   operator confirmation before enrolling a supported static key. Refuse unresolved
   bindings. Verify that the report and provisioning data contain no test key.
-- Store the review result and expiry with the authenticated principal, archive
-  digest and image digest. Extend [PostgreSQL provisioning](../../packages/occ/src/state/postgres-provisioning.ts)
-  and its schema constraints. Recheck authorization and the reviewed choices
-  inside [provisioning admission](../../packages/occ/src/agent-provisioning-requests.ts).
-  Reject stale choices and cross-tenant requests. Show the report before apply.
+- Apply the [workspace file rules](../rfcs/20261227-gateway-import.md#review-the-workspace-separately).
+  Show separate decisions for document placement and instruction activation.
+  Recompute each digest in staging. Reuse the [bootstrap validation limits](../../packages/contracts/src/workspace-setup.ts)
+  there, then discard the temporary text. Never pass imported bytes through
+  `initialWorkspaceFiles`. Ordinary admission saves that input in the work plan,
+  and the [worker](../../packages/occ/src/agent-provisioning-worker.ts) copies it into
+  `workspace_setups`. Import must skip both copies and the bootstrap Secret.
+- Keep the inventory and allowed destinations in protected staging. Bind its
+  digest, expiry and opaque reference to the principal, Namespace, archive and
+  image. Implement the [preview read](../rfcs/20261227-gateway-import.md#apis)
+  for a new CLI process. Reauthorize the owner and destination. Resolve each
+  opaque option to one source digest, action and destination, including omission.
+  Show the final list before confirmation. For instruction activation, accept
+  the local archive again, verify its digest and the file digest, and escape
+  control characters when displaying the text. Do not send file contents.
+  Flush the private receipt and its directory before submitting. Refuse a reused
+  receipt path or failed write.
+  Resume only with the authenticated actor and selected OCC origin, Installation
+  and Namespace matching the receipt. Never take a connection or credential from it.
+- Extend [provisioning admission](../../packages/occ/src/agent-provisioning-requests.ts)
+  to fingerprint the preview ID, inventory digest and canonical option IDs with
+  the other request inputs. Under the Namespace lock in the [PostgreSQL transaction](../../packages/occ/src/state/postgres-provisioning.ts),
+  call `findByRequest` before checking preview expiry. Reauthorize a saved record.
+  Return its handle on an exact match or a conflict on changed input without
+  touching staging. Otherwise lock the unused preview, recheck owner, grants,
+  expiry and destination, and validate each choice against the displayed inventory.
+  Reject stale, duplicate, unknown or missing decisions. Consume the preview
+  and bind the selection before queuing in that transaction. Save only the
+  protected reference and digests for file delivery. Transfer cleanup to the
+  job with a fixed retention limit. Its expiry must stop restore and clean up,
+  not extend the preview or permit a second admission.
 
 ### 3. Restore once and start through normal provisioning
 
@@ -64,11 +97,29 @@ Attach is not part of this plan.
   The [worker](../../packages/occ/src/agent-provisioning-worker.ts) creates the
   Configuration and Agent, then passes the restore reference with first revision
   preparation. No other deployment can start this Agent until restore completes.
-- After claim ownership checks and before creating the Gateway Deployment,
-  restore the converted state to the private claim. Prepare reviewed workspace
-  files through the Harness owner. Verify both results before committing the
-  receipt. Keep the original archive and credentials out of both volumes.
-- Recover a lost reply by reading the provisioning work handle. On worker
+- Extend [Sandbox provisioning](../../packages/contracts/src/drivers/sandbox/index.ts)
+  separately from the four-file Secret. Require a positive capability check
+  before upload. In [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts),
+  bind the approved stream to the exact setup and Sandbox. Extend the
+  [OpenShell initializer](../../apps/controller/src/drivers/sandbox/openshell/driver.ts)
+  to receive approved documents and instructions directly from protected
+  staging. Require an authenticated, instance-bound channel before upload.
+  [OpenShell exec](../../apps/controller/src/backends/openshell/proto/gateway.proto)
+  selects by name. Do not use it for import without [instance binding](https://github.com/ai-openshell/openshell/issues/5872). Recheck paths, sizes and digests under the workspace
+  lock. Write to a fresh workspace, verify contents, then persist a receipt.
+  A replacement Sandbox or missing marker must not trigger a blind replay.
+- Restore the converted state to the fresh Gateway claim. Hold both execution
+  and Gateway Deployment creation until Compute verifies both storage receipts.
+  Never send the backup or the Gateway claim to the Sandbox. For AC-5 check
+  nested documents, denied startup files, changed digests and a lost reply.
+  Test a changed destination and concurrent confirmations. Check an approved
+  instruction marker in the destination only. Check its absence from the work
+  plan, setup rows, database backup, Secrets, audit and logs before and after
+  cleanup. Verify that expiry or a failed transfer leaves no readable copy.
+- After a lost admission reply, resend the receipt to recover the work handle.
+  Check fresh-process Apply, denied inventory reads by another actor or Namespace,
+  revoked grants, an expired unused preview, and replay after cleanup with
+  matching and changed choices. Assert one queue entry. On worker
   restart, compare the durable receipt with the exact Agent, volume and digest.
   Never repeat a completed restore or overwrite an ambiguous volume. Prove
   AC-1 and AC-3, then enable apply. Verify ordinary provisioning still works.
@@ -82,9 +133,12 @@ OpenClaw and that the Sandbox provisions its Harness. A missing capability
 blocks this scenario. Do not substitute Embedded or Codex.
 
 Extend the [provisioning integration](../../tests/integration/kubernetes-compute-provisioning-api-case.ts)
-for admission, ownership and recovery. Cover the real CLI and runtime through
-the [k3d workflow](../../tests/integration/dev-up-k3d-standalone-real.test.ts)
-or a dedicated workflow case if that profile cannot run the native worker.
+for admission, ownership and recovery. Extend the Dedicated OpenClaw subtest in
+[First Agent](../../tests/integration/local-first-agent-real.test.mjs) through
+its [OpenShell k3d entry point](../../tests/integration/local-first-agent-openshell-k3d-real.test.mjs).
+Reuse the native worker workspace reads, same-session turns and redeployment
+checks. Keep the ordinary first-Agent case. A Codex turn cannot prove native
+continuity. Separate archive and file checks from provider-dependent assertions.
 Register new coverage in the owning CI suite. Run each new scenario against
 the parent and changed commits. Record the expected failure and passing output,
 not a compilation error or skipped case.
@@ -106,7 +160,9 @@ not a compilation error or skipped case.
 
 [Read-only check](../../internal/occcli/agent_import.go): the [CLI](../../docs/guides/cli.md#check-a-gateway-backup) verifies a local archive and reads target capabilities. It does not authorize upload, verify the target version or satisfy AC-1 through AC-3. The [flow](../../docs/flows/gateway-import.md) stops before preview. Target verification, credential enrollment, provisioning and restoration remain open.
 
-No runtime proof yet. With each implementation change, update the affected
+[Settings preview](../../docs/guides/cli.md#preview-agent-settings) submits an unsaved draft for validation. It supports a single JSON configuration, not includes. It does not persist a preview or authorize apply. The target must still verify the archive and runtime before provisioning.
+
+No migration proof yet. With each implementation change, update the affected
 [CLI](../../docs/reference/cli.md), [Compute](../../docs/reference/drivers/compute.md),
 [provisioning flow](../../docs/flows/agent-provisioning.md), operator guide,
 OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
@@ -117,5 +173,9 @@ OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
 
 ## Changelog
 
+- 2026-12-27 05:45 UTC: Define authorized preview retrieval and recovery after expiry following review of `14c313ea2124`.
+- 2026-12-27 05:23 UTC: Bind confirmed file choices at admission and keep imported instructions out of ordinary setup storage after review of `979436a49773`.
+- 2026-12-27 05:01 UTC: Record unsaved settings validation against `d5b7e0dfaa1e`.
+- 2026-12-27 04:31 UTC: Specify protected scratch, Sandbox handoff and native First Agent proof after review of `2d705977258a`.
 - 2026-12-27 04:24 UTC: Recorded the local prerequisite check against `2d705977258a`.
 - 2026-12-27 04:10 UTC: Planned Migrate against `dd119d393f5d` after RFC submission.

@@ -1,0 +1,230 @@
+// Fork-only stock-backup and unsaved-draft comparison. Never print CLI streams.
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+
+const exec = promisify(execFile);
+let stage = "scope";
+async function main() {
+  const e = process.env;
+  assert.equal(e.GITHUB_REPOSITORY, "roboclaw-bot/openclaw-enterprise");
+  assert.equal(e.GITHUB_REF, "refs/heads/validation/gateway-import-check");
+  assert.equal(e.GITHUB_EVENT_NAME, "push");
+  assert.equal(e.GITHUB_ACTOR, "roboclaw-bot");
+  assert.equal(e.RUNNER_ENVIRONMENT, "github-hosted");
+  assert.equal(e.OCC_URL, "http://127.0.0.1:3000");
+  assert.equal(
+    e.OCC_SERVICE_KEY_FILE,
+    join(e.RUNNER_TEMP, "disposable-state", "initial-admin-service-key.json"),
+  );
+  const root = join(e.RUNNER_TEMP, "private-comparison");
+  const marker = (await readFile(join(root, "marker"), "utf8")).trim();
+  assert.ok(marker.length >= 20);
+  const archive = join(root, "full.tar.gz");
+  const cfg = join(root, "config-only.tar.gz");
+  const broken = join(root, "damaged.tar.gz");
+  const overridden = join(root, "main-preferences.tar.gz");
+  const env = { PATH: e.PATH, HOME: join(root, "home"), OPENCLAW_HOME: join(root, "home") };
+  const options = { cwd: env.HOME, timeout: 120000, maxBuffer: 2 * 1024 * 1024 };
+  const core = (...args) => exec("openclaw", args, { ...options, env });
+  const cli = (label, url, args) =>
+    exec(join(e.RUNNER_TEMP, label + "-occ"), args, {
+      ...options,
+      env: {
+        ...env,
+        OCC_NAMESPACE: e.OCC_NAMESPACE,
+        OCC_URL: url,
+        OCC_SERVICE_KEY_FILE: e.OCC_SERVICE_KEY_FILE,
+      },
+    });
+  const run = (label, args) => cli(label, e.OCC_URL, args);
+  const inventory = () =>
+    Promise.all(
+      ["agent", "credential-source"].map(async (kind) => {
+        const rows = JSON.parse((await run("after3", [kind, "list", "-o", "json"])).stdout);
+        assert.ok(Array.isArray(rows) && rows.every((x) => typeof x.id === "string"));
+        return rows.map((x) => x.id).sort();
+      }),
+    );
+  const noPrivate = (s, file) => {
+    for (const x of [marker, "IMPORT_MARKER", root, file?.split("/").pop()].filter(Boolean))
+      assert.ok(!s.includes(x));
+  };
+  stage = "inventory-before";
+  const before = await inventory();
+  try {
+    if (process.argv[2] === "archives") {
+      const check = (tag, file) =>
+        run(tag, ["agent", "import", "--check", "--archive", file, "-o", "json"]);
+      const valid = JSON.parse((await core("backup", "verify", archive, "--json")).stdout);
+      const configValid = JSON.parse((await core("backup", "verify", cfg, "--json")).stdout);
+      assert.equal(valid.ok, true);
+      assert.equal(configValid.ok, true);
+      assert.equal(valid.sqliteInventoryVerified, true);
+      console.log(
+        "Stock full and config-only backups both passed OpenClaw integrity verification.",
+      );
+      for (const tag of ["before3", "after3"]) {
+        stage = tag + "-full";
+        const full = await check(tag, archive);
+        const doc = JSON.parse(full.stdout);
+        assert.equal(full.stderr, "");
+        noPrivate(full.stdout, archive);
+        assert.equal(doc.archiveVerified, true);
+        assert.equal(doc.imported, false);
+        assert.equal(doc.dedicatedOpenClaw, true);
+        assert.equal(doc.versionMatch, "unchecked");
+        assert.equal(doc.backupRuntimeVersion, valid.runtimeVersion);
+        console.log(tag + ": full backup eligibility PASS");
+        stage = tag + "-config-only";
+        let accepted, rejection;
+        try {
+          accepted = await check(tag, cfg);
+        } catch (err) {
+          rejection = err;
+        }
+        if (rejection) {
+          assert.ok(Number.isInteger(rejection.code) && rejection.code !== 0);
+          assert.equal(rejection.stdout, "");
+          noPrivate(rejection.stderr, cfg);
+          assert.match(rejection.stderr, /full OpenClaw backup/u);
+          console.log(
+            tag +
+              ": config-only must be refused: PASS; remedy present, stdout empty, filename absent",
+          );
+        } else {
+          assert.equal(accepted.stderr, "");
+          noPrivate(accepted.stdout, cfg);
+          assert.equal(JSON.parse(accepted.stdout).archiveVerified, true);
+          console.log(tag + ": config-only must be refused: FAIL; CLI exit 0");
+          assert.notEqual(tag, "after3");
+        }
+      }
+      stage = "damaged-backup";
+      await writeFile(broken, (await readFile(archive)).subarray(0, 32), {
+        mode: 0o600,
+        flag: "wx",
+      });
+      await assert.rejects(check("after3", broken), (err) => {
+        assert.equal(err.stdout, "");
+        assert.match(err.stderr, /OpenClaw could not verify the backup/u);
+        noPrivate(err.stderr, broken);
+        return true;
+      });
+      console.log("after3: damaged backup refused; stdout empty, filename absent");
+    } else {
+      assert.equal(process.argv[2], "settings");
+      stage = "set-default-model";
+      await core("config", "set", "agents.defaults.model", "openai/gpt-5.1");
+      stage = "set-main-entry-strict-json";
+      await core(
+        "config",
+        "set",
+        "agents.entries.main",
+        JSON.stringify({ verboseDefault: "off", model: { fallbacks: ["openai/gpt-5.2"] } }),
+        "--strict-json",
+      );
+      stage = "create-main-backup";
+      await core("backup", "create", "--verify", "--output", overridden);
+      const { observeGatewayDraft } = await import(
+        pathToFileURL(join(e.RUNNER_TEMP, "pinned-observer.mjs")).href
+      );
+      const preview = (tag, url, ...extra) =>
+        cli(tag, url, [
+          "agent",
+          "import",
+          "--preview-settings",
+          "--archive",
+          overridden,
+          "--name",
+          "migration-preview",
+          "--model",
+          "openai/gpt-5.1",
+          ...extra,
+          "-o",
+          "json",
+        ]);
+      for (const tag of ["before4", "after4"]) {
+        stage = tag + "-preview";
+        let reply;
+        let expectedOff;
+        try {
+          await observeGatewayDraft(3000, e.OCC_NAMESPACE, marker, "off", async (url) => {
+            reply = await preview(tag, url);
+            return reply;
+          });
+          expectedOff = true;
+        } catch (err) {
+          if (
+            tag !== "before4" ||
+            !reply ||
+            err.code !== "ERR_ASSERTION" ||
+            !Array.isArray(err.actual) ||
+            err.actual.length !== 1 ||
+            err.actual[0] !== false
+          )
+            throw err;
+          expectedOff = false;
+        }
+        assert.equal(reply.stderr, "");
+        noPrivate(reply.stdout, overridden);
+        const d = JSON.parse(reply.stdout);
+        assert.equal(d.draftValidated, true);
+        assert.equal(d.imported, false);
+        // Both pinned clients reject anything other than an empty HTTP 204.
+        console.log(
+          tag +
+            ": validator HTTP 204; submitted effective draft expectation " +
+            (expectedOff ? "PASS" : "FAIL"),
+        );
+        const m = new Map(d.settings.map(({ path, disposition }) => [path, disposition]));
+        const fullMatch =
+          m.get("agents.entries.main.verboseDefault") === "kept" &&
+          m.get("agents.defaults.verboseDefault") === "replaced" &&
+          m.get("agents.defaults.model") === "kept" &&
+          m.get("agents.entries.main.model.fallbacks") === "omitted";
+        console.log(
+          tag + ": four effective main/default dispositions " + (fullMatch ? "PASS" : "FAIL"),
+        );
+        if (tag === "after4") {
+          assert.ok(expectedOff && fullMatch);
+          assert.equal(d.sourceAccessChecked, false);
+          assert.equal(Object.hasOwn(d, "sourceChecked"), false);
+          console.log(
+            "after4: main verbosity kept (off submitted); default verbosity replaced; default model kept; main fallbacks omitted; sourceAccessChecked=false",
+          );
+        }
+      }
+      stage = "unavailable-source";
+      await assert.rejects(
+        preview("after4", e.OCC_URL, "--source-id", "cs_" + randomUUID()),
+        (err) => {
+          assert.equal(err.stdout, "");
+          noPrivate(err.stderr, overridden);
+          assert.match(err.stderr, /requires a ready TokenService Source/u);
+          assert.match(err.stderr, /HTTP 404/u);
+          return true;
+        },
+      );
+      console.log("after4: missing Source returned HTTP 404 with remedy; no marker or filename");
+    }
+  } finally {
+    const last = stage;
+    stage = "inventory-after";
+    assert.deepEqual(await inventory(), before);
+    console.log("Agent and Source inventories unchanged.");
+    stage = last;
+  }
+}
+try {
+  await main();
+} catch (err) {
+  const code =
+    Number.isSafeInteger(err?.code) && err.code > 0 && err.code < 256 ? err.code : "unreported";
+  console.error("Comparison failed: stage=" + stage + " exit=" + code);
+  process.exitCode = 1;
+}

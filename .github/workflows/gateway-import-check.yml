@@ -1,4 +1,4 @@
-name: Gateway archive compatibility and Installation refusals
+name: Gateway CLI paired eligibility and effective settings
 
 on:
   push:
@@ -20,20 +20,17 @@ jobs:
       OCC_DEVELOPMENT_COMPUTE_DRIVER: kubernetes
       OCC_DEVELOPMENT_CONTAINER_ENGINE: docker
       OCC_DEVELOPMENT_SANDBOX_DRIVER: openshell
-      CHECK_SHA: 177f4eccfdc2f2b3e069bd11aa0c04dd6e1852db
+      BEFORE3: 177f4eccfdc2f2b3e069bd11aa0c04dd6e1852db
+      AFTER3: 516c794581fc53e65bc7643a78b3d27d26d08e13
+      BEFORE4: 17d97477e9097849fae65b36581b0c6fda8dcecf
+      AFTER4: dc97f6cab210cdcc7d38d660bf6de7519abd22d7
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 1
+          fetch-depth: 8
           path: validation
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ env.CHECK_SHA }}
-          persist-credentials: false
-          fetch-depth: 3
-          path: source
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: openclaw/openclaw-enterprise
@@ -46,18 +43,54 @@ jobs:
           package-manager-cache: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version-file: source/go.mod
+          go-version-file: validation/go.mod
           cache: false
-      - name: Prepare the pinned release and check CLI
+      - name: Verify and build four immutable CLI revisions
+        id: prepare
         run: |
           set -euo pipefail
           test "$(git -C validation rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git -C release rev-parse HEAD)" = "$RELEASE_SHA"
-          test "$(git -C source rev-parse HEAD)" = "$CHECK_SHA"
+          test "$(git -C validation rev-parse "$AFTER4^1")" = "$BEFORE4"
+          test "$(git -C validation rev-parse "$AFTER4^2")" = "$AFTER3"
+          git -C validation merge-base --is-ancestor "$BEFORE3" "$AFTER3"
           (cd release && go build -trimpath -o bin/occ ./cmd/occ && bash scripts/ci/setup-tools.sh k3d)
-          (cd source && go build -trimpath -o "$RUNNER_TEMP/check-occ" ./cmd/occ)
+          for pair in "before3:$BEFORE3" "after3:$AFTER3" "before4:$BEFORE4" "after4:$AFTER4"; do
+            name=${pair%%:*}; rev=${pair#*:}; dir="$RUNNER_TEMP/build-$name"
+            git -C validation worktree add --detach "$dir" "$rev"
+            test "$(git -C "$dir" rev-parse HEAD)" = "$rev"
+            case "$name" in
+              after3) expected=85f9e8ba03b67c8cc95feb3572fd6cec4a8fd7f5 ;;
+              after4) expected=946d68ef531e85bff000b796cb7a07b257038d39 ;;
+              *) expected=$(git -C validation rev-parse "$rev:internal") ;;
+            esac
+            test "$(git -C "$dir" rev-parse HEAD:cmd)" = f5e9d8c88a31563a426631178eef7369b1de0178
+            test "$(git -C "$dir" rev-parse HEAD:internal)" = "$expected"
+            test "$(git -C "$dir" rev-parse HEAD:go.mod)" = 37b167806998b0ec6a3aa6d6972fbd9604c4240e
+            test "$(git -C "$dir" rev-parse HEAD:go.sum)" = a8392de36abc0c0ce0868fc610d328cacd5c2dfe
+            (cd "$dir" && go build -trimpath -o "$RUNNER_TEMP/$name-occ" ./cmd/occ)
+            echo "Verified CLI $name $rev"
+          done
           echo "OCC_DEVELOPMENT_STATE_DIRECTORY=$RUNNER_TEMP/disposable-state" >> "$GITHUB_ENV"
+      - name: Run unchanged focused CLI compatibility tests
+        working-directory: ${{ runner.temp }}/build-after3
+        run: |
+          set -euo pipefail
+          umask 077
+          kubectl version --client -o json | jq -er .clientVersion.gitVersion
+          suite='TestDevCommandStandaloneCLI|TestDevelopmentRepository|TestInstallationUpgradeCLIIntegratesProfileAndCanonicalOwner'
+          unset OCC_DEVELOPMENT_STATE_DIRECTORY OCC_DEVELOPMENT_COMPUTE_DRIVER OCC_DEVELOPMENT_CONTROL_PLANE OCC_DEVELOPMENT_SANDBOX_DRIVER
+          result=0
+          TMPDIR="$RUNNER_TEMP" go test -json -count=1 -run "^($suite)$" ./internal/occcli >"$RUNNER_TEMP/go.jsonl" || result=$?
+          jq -r 'select(.Test != null and (.Action=="pass" or .Action=="skip" or .Action=="fail")) | [.Action,.Test] | @tsv' "$RUNNER_TEMP/go.jsonl"
+          test "$result" = 0
+          jq -es --arg suite "$suite" '
+            (map(select(.Action=="skip" or .Action=="fail")) | length)==0 and
+            (map(select(.Action=="pass" and .Test!=null and (.Test|contains("/")|not)) | .Test) | sort)==($suite|split("|")|sort)
+          ' "$RUNNER_TEMP/go.jsonl"
       - name: Verify published controller and runtime
+        id: images
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           set -euo pipefail
           for image in "$OCC_DEVELOPMENT_CONTROLLER_IMAGE" "$OCC_KUBERNETES_RUNTIME_IMAGE"; do
@@ -71,6 +104,7 @@ jobs:
           df -h .
       - name: Start disposable loopback k3d
         id: cluster
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
         working-directory: release
         run: |
           set -euo pipefail
@@ -97,122 +131,55 @@ jobs:
           grep -E '^(OpenClaw Enterprise development stack is ready|Deployment:|Sandbox Driver:)' "$RUNNER_TEMP/up.log"
           ./bin/occ dev check >"$RUNNER_TEMP/check.log" 2>&1
           echo 'occ dev check passed'
-      - name: Exercise indexed history projection in the isolated k3d pod
+      - name: Create stock backups and prepare the pinned loopback observer
+        id: fixture
         if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
-        working-directory: validation/scripts/qualification/gateway-history
         run: |
           set -euo pipefail
           umask 077
-          ./run 2>&1 | tee "$RUNNER_TEMP/history-phases"
-          grep -Fxq 'gateway-history: verified' "$RUNNER_TEMP/history-phases"
-      - name: Verify a 2026.12.6 producer archive with the 2026.12.14 target
-        if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
-        working-directory: validation
-        run: |
-          # Invoke after the fork runner's published-image verification and occ dev up/check.
-          set -euo pipefail
-          umask 077
-          exec 3>&2 2>/dev/null
-          refuse() { echo "Older archive: disposable runner or image check failed." >&3; exit 1; }
-          trap 'echo "Older archive: check failed." >&3' ERR
-          [[ $# == 0 && ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
-             ${GITHUB_REPOSITORY:-} == roboclaw-bot/openclaw-enterprise && ${GITHUB_ACTOR:-} == roboclaw-bot &&
-             ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/heads/validation/gateway-import-check &&
-             ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 ]] || refuse
-          readonly release=433db8334ceb6f1c23b4d0ababe67899fcb76112
-          readonly core=8ed97a8df5fed1fa52fe6684302fe71728d0d2fe
-          readonly controller=ghcr.io/openclaw/openclaw-enterprise-controller@sha256:c1128b5b703869352842d7204c80ce3363079706a512b6af5051a4a7459a907d
-          readonly image=ghcr.io/openclaw/openclaw-enterprise-runtime@sha256:cc86cb57551c4ab3a0c9ac18967950f716af84a6700a5f6a867f53c4b5d163b2
-          [[ ${RELEASE_SHA:-} == "$release" && ${OCC_KUBERNETES_RUNTIME_IMAGE:-} == "$image" &&
-             ${OCC_DEVELOPMENT_CONTROLLER_IMAGE:-} == "$controller" &&
-             ${OCC_DEVELOPMENT_CONTROL_PLANE:-} == kubernetes && ${OCC_DEVELOPMENT_COMPUTE_DRIVER:-} == kubernetes &&
-             ${OCC_DEVELOPMENT_SANDBOX_DRIVER:-} == openshell && ${OCC_DEVELOPMENT_CONTAINER_ENGINE:-} == docker &&
-             -z ${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${KUBECONFIG:-}${OCC_DEVELOPMENT_KUBERNETES_CLUSTER:-} ]] || refuse
-          state=${RUNNER_TEMP:?}/disposable-state
-          repo=${GITHUB_WORKSPACE:?}/release
-          [[ ${OCC_DEVELOPMENT_STATE_DIRECTORY:-} == "$state" && $(realpath -e "$state") == "$state" &&
-             $(git -C "$repo" rev-parse HEAD) == "$release" &&
-             $(jq -er .commit "$repo/deploy/runtime/openclaw-source.json") == "$core" ]] || refuse
-          for f in .openclaw-development state.json initial-admin-service-key.json kubeconfig; do
-            [[ -O $state/$f && -f $state/$f && ! -L $state/$f && $(stat -c '%a' "$state/$f") == 600 ]] || refuse
-          done
-          [[ $(<"$state/.openclaw-development") == openclaw-enterprise-development-v3 ]] || refuse
-          cluster=$(jq -er --arg dir "$repo" --arg key "$state/initial-admin-service-key.json" '
-            select(.version==3 and .deploymentMode=="k3d" and .computeDriver=="kubernetes" and
-              .sandboxDriver=="openshell" and .containerEngine=="docker" and (.dockerHost=="unix:///var/run/docker.sock" or .dockerHost=="unix:///run/docker.sock") and
-              .apiPort==3000 and .repository==$dir and .keyOwned and .keyPath==$key) |
-            .cluster | select(test("^occ-dev-[a-z0-9]{10}$"))' "$state/state.json") || refuse
-          engine() { docker --host unix:///var/run/docker.sock "$@"; }
-          [[ $(engine inspect -f '{{.State.Running}}:{{index .Config.Labels "k3d.cluster"}}' "k3d-$cluster-server-0") == "true:$cluster" ]] || refuse
-          engine inspect "k3d-$cluster-serverlb" | jq -e --arg c "$cluster" '
-            .[0] | .State.Running and .Config.Labels["k3d.cluster"]==$c and
-            (.NetworkSettings.Ports["30080/tcp"]==[{"HostIp":"127.0.0.1","HostPort":"3000"}])' >/dev/null || refuse
-          [[ $(engine image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}:{{index .Config.Labels "org.openclaw.image.revision"}}' "$image") == "$release:$core" ]] || refuse
-          # Only this temporary Installation receives its own generated bootstrap key. The
-          # child container receives neither the key nor any host service configuration.
-          env -i PATH="$PATH" HOME="$RUNNER_TEMP" OCC_URL=http://127.0.0.1:3000 \
-            OCC_SERVICE_KEY_FILE="$state/initial-admin-service-key.json" "$repo/bin/occ" installation get -o json 2>/dev/null |
-            jq -e '[.capabilities.openclaw,.capabilities.agentProvisioning] | all(.executionModes | index("dedicated")!=null)' >/dev/null || refuse
-
-          k=(kubectl --kubeconfig "$state/kubeconfig" --context "k3d-$cluster" --request-timeout=30s)
-          api=$("${k[@]}" config view --minify -o jsonpath='{.clusters[0].cluster.server}')
-          port=$(engine inspect "k3d-$cluster-serverlb" | jq -er '.[0].NetworkSettings.Ports["6443/tcp"] |
-            select(length==1 and .[0].HostIp=="127.0.0.1") | .[0].HostPort')
-          [[ $port =~ ^[0-9]+$ && $api == "https://127.0.0.1:$port" ]] || refuse
-          # occ dev up imports the selected platform under a cluster-local digest. Match
-          # its image config ID with the published digest before creating anything.
-          image_id=$(engine image inspect -f '{{.Id}}' "$image")
-          node="k3d-$cluster-server-0"
-          local_image=$(engine exec "$node" crictl images -o json | jq -er --arg id "$image_id" '
-            [.images[] | select(.id==$id) | .repoDigests[]? | select(test("@sha256:[0-9a-f]{64}$"))] | sort | first // empty') || refuse
-          [[ $local_image =~ ^[a-z0-9._:/-]+@sha256:[0-9a-f]{64}$ ]] || refuse
-          [[ $("${k[@]}" get node "$node" -o jsonpath='{.metadata.name}') == "$node" ]] || refuse
-
-          set -euo pipefail
-          umask 077
-          d="$GITHUB_WORKSPACE/validation/scripts/qualification/gateway-older-archive"
-          safe_free=$(df -PB1 /var/lib/docker | awk 'NR==2{print $4}')
-          size=$(engine image inspect -f '{{.Size}}' "$image")
-          need=$((2 * size + 4 * 1024 * 1024 * 1024))
-          echo "Older archive: free disk bytes=$safe_free; reserve bytes=$need" >&3
-          (( safe_free >= need )) || refuse
-          ns=$("${k[@]}" create -f - -o jsonpath='{.metadata.name}' <<'JSON'
-          {"apiVersion":"v1","kind":"Namespace","metadata":{"generateName":"gateway-older-","labels":{"pod-security.kubernetes.io/enforce":"restricted"}}}
-          JSON
-          )
-          [[ $ns =~ ^gateway-older-[a-z0-9]{5}$ ]] || refuse
-          trap '"${k[@]}" delete namespace "$ns" --wait=true --timeout=90s >/dev/null || { echo "Older archive: cleanup failed" >&3; exit 1; }; echo "Older archive: namespace removed" >&3' EXIT
-          in_ns() { "${k[@]}" --namespace "$ns" "$@"; }
-          in_ns create -f - >/dev/null <<'JSON'
-          {"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"deny-network"},"spec":{"podSelector":{},"policyTypes":["Ingress","Egress"]}}
-          JSON
-          old=ghcr.io/openclaw/openclaw-enterprise-runtime@sha256:e714827960c28f1db775968baf23bfc235591cdb96644bc7823a1ef7ab74a273
-          target=ghcr.io/openclaw/openclaw-enterprise-runtime@sha256:aae3146cc19ef16dc153ab5e1a6ede8790ccd0c1460d55047023ae07c4ea6c12
-          mapfile -t images < <(awk '$1=="image:"{print $2}' "$d/resources.yaml")
-          [[ ${#images[@]} == 2 && ${images[0]} == "$old" && ${images[1]} == "$target" ]] || refuse
-          for img in "${images[@]}"; do engine exec "$node" k3s crictl pull "$img" >/dev/null; done
-          in_ns create configmap gateway-older-archive --from-file="$d/fixture.mjs" >/dev/null
-          in_ns create -f "$d/resources.yaml" >/dev/null
-          deadline=$((SECONDS + 615))
-          phase=
-          while (( SECONDS < deadline )); do
-            phase=$(in_ns get pod gateway-older-archive -o jsonpath='{.status.phase}')
-            [[ $phase == Succeeded || $phase == Failed ]] && break
-            sleep 3
-          done
-          if [[ $phase != Succeeded ]]; then
-            for c in producer target; do
-              in_ns logs gateway-older-archive -c "$c" 2>/dev/null | grep -Ex 'Older Gateway archive fixture failed at (environment|runtime-provenance|source-gateway|source-backup|archive-handoff|target-verification)' >&3 || true
-            done
-            echo 'Older archive: Pod did not succeed' >&3
-            exit 1
-          fi
-          in_ns get pod gateway-older-archive -o json | jq -e '.status.phase=="Succeeded" and .status.initContainerStatuses[0].state.terminated.exitCode==0 and .status.containerStatuses[0].state.terminated.exitCode==0' >/dev/null
-          in_ns logs gateway-older-archive -c target | jq -es '
-            select(length==1) | .[0] |
-            select(.archiveVerified==true and .versionRelation=="older" and .sourcePackageVersion=="2026.12.6" and .archiveVersion==.sourcePackageVersion and .targetPackageVersion=="2026.12.14" and (.archiveSha256|test("^[a-f0-9]{64}$")) and .productVersionRefusal=="untested" and .imported==false) |
-            {sourcePackageVersion,archiveVersion,targetPackageVersion,archiveVerified,versionRelation,productVersionRefusal,imported}
-          ' >&3
+          root="$RUNNER_TEMP/private-comparison"
+          mkdir -m 700 "$root" "$root/home" "$root/bin"
+          runtime=$(docker create --network none "$OCC_KUBERNETES_RUNTIME_IMAGE" node --version)
+          trap 'docker rm -v "$runtime" >/dev/null' EXIT
+          docker cp "$runtime:/app/node_modules/openclaw" "$root/openclaw-package"
+          ln -s "$root/openclaw-package/openclaw.mjs" "$root/bin/openclaw"
+          export PATH="$root/bin:$PATH" HOME="$root/home" OPENCLAW_HOME="$root/home"
+          cd "$HOME"
+          core() { openclaw "$@" >>"$root/cli.log" 2>&1; }
+          core setup --baseline
+          python3 -c 'import uuid; print(uuid.uuid4())' >"$root/marker"
+          core config set agents.defaults.verboseDefault full
+          core config set gateway.bind loopback
+          core config set env.vars.IMPORT_MARKER "$(cat "$root/marker")"
+          core backup create --verify --output "$root/full.tar.gz"
+          core backup create --only-config --verify --output "$root/config-only.tar.gz"
+          python3 - "$RUNNER_TEMP" <<'PYTHON'
+          import hashlib,sys
+          from pathlib import Path
+          tmp=Path(sys.argv[1])
+          src=(tmp/'build-after4/tests/integration/dev-up-openshell-k3d-real.test.mjs').read_text()
+          a=src.index('async function observeGatewayDraft('); b=src.index('\nfunction developmentEngineEnvironment',a)
+          fn=src[a:b]
+          assert hashlib.sha256(fn.encode()).hexdigest()=='5d6da41f886fbdfddb46fcdf143e6e74b3928a540c95ead3fd7acf4edf5ce594'
+          (tmp/'pinned-observer.mjs').write_text('import assert from "node:assert/strict";\nimport {once} from "node:events";\nimport {createServer,request as httpRequest} from "node:http";\nexport '+fn)
+          PYTHON
+          state="$OCC_DEVELOPMENT_STATE_DIRECTORY"
+          test "$state" = "$RUNNER_TEMP/disposable-state" && test "$(realpath -e "$state")" = "$state" || exit 1
+          key="$state/initial-admin-service-key.json"
+          [[ -O $key && -f $key && ! -L $key && $(stat -c '%a' "$key") == 600 ]]
+          cluster=$(jq -er --arg key "$key" 'select(.version==3 and .deploymentMode=="k3d" and .sandboxDriver=="openshell" and .computeDriver=="kubernetes" and .apiPort==3000 and .keyOwned and .keyPath==$key) | .cluster|select(test("^occ-dev-[a-z0-9]{10}$"))' "$state/state.json")
+          docker inspect "k3d-$cluster-serverlb" | jq -e --arg c "$cluster" '.[0] | .State.Running and .Config.Labels["k3d.cluster"]==$c and (.NetworkSettings.Ports["30080/tcp"]==[{"HostIp":"127.0.0.1","HostPort":"3000"}])' >/dev/null
+          export OCC_URL=http://127.0.0.1:3000 OCC_SERVICE_KEY_FILE="$key"
+          ns=$("$RUNNER_TEMP/after3-occ" namespace list -o json 2>"$root/ns.err" | jq -er 'map(select(.name=="default" and .status=="ready"))|select(length==1)|.[0].id')
+          [[ $ns =~ ^[[:alnum:]_-]+$ ]]
+          echo "$root/bin" >>"$GITHUB_PATH"
+          printf 'OCC_URL=%s\nOCC_SERVICE_KEY_FILE=%s\nOCC_NAMESPACE=%s\n' "$OCC_URL" "$key" "$ns" >>"$GITHUB_ENV"
+      - name: Compare stock full, config-only and damaged archives
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        run: node validation/scripts/qualification/gateway-cli-comparison.mjs archives
+      - name: Compare effective Gateway settings in real OCC validation
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        run: node validation/scripts/qualification/gateway-cli-comparison.mjs settings
       - name: Stop this stack
         id: teardown
         if: always() && env.OCC_DEVELOPMENT_STATE_DIRECTORY != ''
@@ -223,73 +190,3 @@ jobs:
             ./bin/occ dev down >"$RUNNER_TEMP/down.log" 2>&1
             echo 'occ dev down completed'
           fi
-      - name: Verify refusal on a separate Kubernetes Installation without a Sandbox
-        if: ${{ !cancelled() && steps.cluster.outcome == 'success' && steps.teardown.outcome == 'success' }}
-        working-directory: release
-        env:
-          OCC_DEVELOPMENT_SANDBOX_DRIVER: none
-        run: |
-          set -euo pipefail
-          umask 077
-          test -z "${OCC_DEVELOPMENT_KUBERNETES_CLUSTER:-}"
-          runtime=$(docker create --network none "$OCC_KUBERNETES_RUNTIME_IMAGE" node --version)
-          trap 'docker rm -v "$runtime" >/dev/null' EXIT
-          private=$(mktemp -d "$RUNNER_TEMP/native-client.XXXXXXXX")
-          docker cp "$runtime:/app/node_modules/openclaw" "$private/openclaw-package"
-          mkdir -m 700 "$private/home"
-          (cd "$private/home" && export HOME="$private/home" OPENCLAW_HOME="$private/home" && node "$private/openclaw-package/openclaw.mjs" setup --baseline >"$private/setup.log" 2>&1 && node "$private/openclaw-package/openclaw.mjs" backup create --verify --output "$RUNNER_TEMP/private.tar.gz" >"$private/backup.log" 2>&1)
-          docker rm -v "$runtime" >/dev/null
-          trap - EXIT
-          export OCC_DEVELOPMENT_STATE_DIRECTORY
-          OCC_DEVELOPMENT_STATE_DIRECTORY=$(mktemp -d "$RUNNER_TEMP/native-state.XXXXXXXX")
-          cleanup() {
-            if test -f "$OCC_DEVELOPMENT_STATE_DIRECTORY/state.json"; then
-              ./bin/occ dev down >"$RUNNER_TEMP/native-down.log" 2>&1 || return 1
-              echo 'Native occ dev down completed'
-            fi
-          }
-          trap 'status=$?; cleanup || exit 1; exit "$status"' EXIT
-          status=0
-          ./bin/occ dev up >"$RUNNER_TEMP/native-up.log" 2>&1 || status=$?
-          if test "$status" -ne 0; then
-            python3 - "$RUNNER_TEMP/native-up.log" <<'PY'
-          import json, re, sys
-          from pathlib import Path
-          log=Path(sys.argv[1]).read_text(errors="replace")
-          ready={"ErrImageNeverPull","ErrImagePull","ImagePullBackOff","CreateContainerConfigError","CreateContainerError","ContainerCreating"}
-          for l in log.splitlines():
-              for tag in ("OCE_CODEX_SECCOMP_READINESS_FAILURE","OCE_CODEX_SECCOMP_PROBE_FAILURE"):
-                  if tag+" " not in l: continue
-                  try: v=json.JSONDecoder().raw_decode(l.split(tag+" ",1)[1].lstrip())[0]
-                  except (ValueError, TypeError): continue
-                  if not isinstance(v,dict): continue
-                  if tag.endswith("READINESS_FAILURE") and v.get("operation")=="runtime-default-pod-readiness":
-                      print(tag, "operation=runtime-default-pod-readiness")
-                      if v.get("reason") in ready: print("reason="+v["reason"])
-                  elif tag.endswith("PROBE_FAILURE"):
-                      print(tag)
-                      for key,allowed in (("mode",{"RuntimeDefault","Localhost"}),("profileVerification",{"passed","failed","not-checked"})):
-                          if v.get(key) in allowed: print(key+"="+v[key])
-                      probe=v.get("probe")
-                      if isinstance(probe,dict):
-                          if probe.get("stage") in {"VERSION","PREPARE","SANDBOX","ASSERTIONS","CLEANUP"}: print("probe.stage="+probe["stage"])
-                          if type(probe.get("exit")) is int and 1<=probe["exit"]<=255: print("probe.exit="+str(probe["exit"]))
-                          if type(probe.get("entered")) is bool: print("probe.entered="+str(probe["entered"]).lower())
-                      expected,observed=v.get("runtimeImageDigest"),v.get("observedImageDigest")
-                      if all(isinstance(i,str) and re.fullmatch("sha256:[0-9a-f]{64}",i) for i in (expected,observed)): print("imageDigestMatches="+str(expected==observed).lower())
-          for needle,label in (("Invalid or mismatched Kubernetes development ownership state","invalid-ownership"),("is not owned by the development launcher","ownership-mismatch"),("unexpected Codex version","wrong-codex-version"),("Timed out waiting for","setup-timeout"),("requires the owned single-node k3d cluster","single-node-required"),("failed to import","image-import-failed"),("cleanup_failed","cleanup-failed")):
-              if needle in log: print("Native setup category: "+label)
-          if "primary_stage=codex-sandbox-preparation" in log: print("Native setup stage: codex-sandbox-preparation")
-          PY
-            printf 'Native startup exit=%s\n' "$status"
-            exit "$status"
-          fi
-          grep -Fx 'Sandbox Driver: none' "$RUNNER_TEMP/native-up.log"
-          export OCC_URL=http://127.0.0.1:3000
-          export OCC_SERVICE_KEY_FILE="$OCC_DEVELOPMENT_STATE_DIRECTORY/initial-admin-service-key.json"
-          ns=$("$RUNNER_TEMP/check-occ" namespace list -o json | jq -er 'map(select(.name=="default" and .status=="ready"))|select(length==1)|.[0].id')
-          export OCC_NAMESPACE="$ns"
-          if "$RUNNER_TEMP/check-occ" agent import --check --archive "$RUNNER_TEMP/private.tar.gz" >"$RUNNER_TEMP/native.out" 2>"$RUNNER_TEMP/native.err"; then exit 1; fi
-          test ! -s "$RUNNER_TEMP/native.out"
-          grep -Fq 'does not advertise Dedicated OpenClaw provisioning' "$RUNNER_TEMP/native.err"
-          echo 'Native Installation refused: does not advertise Dedicated OpenClaw provisioning.'
