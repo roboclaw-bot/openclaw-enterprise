@@ -33,6 +33,8 @@ import {
 import { stageRuntime, attestRegistryDetach, attestMountedRuntime } from "./runtime-manifest.mjs";
 import { sdkInputs, sdkRun } from "./sdk-wire.mjs";
 import { runCase } from "./cases.mjs";
+import { launch } from "./launch-diagnostics.mjs";
+import { upgradeGuard } from "./upgrade-guards.mjs";
 
 process.umask(0o077);
 let stage = "entry";
@@ -61,7 +63,9 @@ function inputs() {
     assert.equal(git(dir, "rev-parse", "HEAD^{tree}"), tree);
     cleanImageSource(dir);
   }
-  assert.equal(git(src, "rev-parse", "HEAD^"), "2bcdce527aad57ef8714c278c0e675f4d3e629d0");
+  assert.equal(git(src, "rev-parse", "HEAD^"), "7c0c1e79b3b6ba40f2e0f92f1352f0608cc91585");
+  assert.equal(git(src, "rev-parse", "HEAD^2"), "364126c3dab8bb2e9c6ee19877822ae1df2e0722");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1"), "a09d1a85386e8373e11a93bb016aad3713b892fc");
   for (const [path, blob] of Object.entries({
     "apps/controller/src/drivers/compute/kubernetes/gateway-version-image.ts":
       "5015689d166a718d5539b7efc31afb856703c1c4",
@@ -155,12 +159,28 @@ function launchEnv() {
     OCC_DEVELOPMENT_KUBERNETES_CLUSTER: json(join(root, "cluster.json")),
   };
 }
-function up() {
-  mark("standalone");
+async function up() {
+  const step = (s) => {
+    mark(s);
+    console.log("Target version: stage " + s);
+  };
+  step("state-preflight");
   const name = "occ-dev-" + randomBytes(5).toString("hex");
+  assert.equal(fs.realpathSync(root), root);
+  assert.equal(fs.statSync(root).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(root).uid, process.getuid());
   assert.ok(!fs.existsSync(state));
+  step("docker-preflight");
+  assert.equal(docker("info", "--format", "{{.OSType}}"), "linux");
   assert.equal(docker("ps", "-aq", "--filter", "label=k3d.cluster=" + name), "");
+  assert.equal(docker("network", "ls", "-q", "--filter", "name=^k3d-" + name + "$"), "");
+  step("registry-inputs");
+  const images = imageInputs(),
+    reg = inspect("container", regName);
+  assert.equal(reg.Config.Labels["openclaw.dev/quickstart-image-owner"], owner);
+  assert.ok(reg.State.Running);
   save(join(root, "cluster.json"), name);
+  step("modprobe");
   quiet("sudo", [
     "modprobe",
     "--all",
@@ -169,9 +189,22 @@ function up() {
     "iptable_mangle",
     "br_netfilter",
   ]);
-  quiet(occ, ["dev", "up"], { env: launchEnv() });
-  mark("dev-check");
-  quiet(occ, ["dev", "check"], { env: launchEnv() });
+  step("launch-environment");
+  const e = launchEnv();
+  assert.equal(e.OCC_DEVELOPMENT_CONTROLLER_IMAGE, images.controller);
+  assert.equal(e.OCC_KUBERNETES_RUNTIME_IMAGE, images.mirror);
+  assert.equal(e.OCC_DEVELOPMENT_IMAGE_REGISTRY_CONTAINER, regName);
+  assert.equal(e.OCC_DEVELOPMENT_KUBERNETES_CLUSTER, name);
+  assert.equal(e.OCC_DEVELOPMENT_STATE_DIRECTORY, state);
+  assert.equal(
+    fs.realpathSync(e.OCC_DEVELOPMENT_CHART_REF),
+    join(src, "deploy/helm/openclaw-enterprise"),
+  );
+  assert.ok(!e.OCC_DEVELOPMENT_KEEP_ON_FAILURE && !e.KUBECONFIG && !e.DOCKER_HOST);
+  step("occ-dev-up");
+  await launch(occ, "up", e);
+  step("dev-check");
+  await launch(occ, "check", e);
 }
 function attest() {
   const t = clusterTarget(),
@@ -372,7 +405,13 @@ try {
       await images();
       break;
     case "up":
-      up();
+      await up();
+      break;
+    case "guard-plan-before":
+    case "guard-plan-after":
+    case "guard-image-before":
+    case "guard-image-after":
+      upgradeGuard(phase, mark);
       break;
     case "sdk-inputs":
       await sdkInputs(mark);
@@ -396,7 +435,10 @@ try {
     default:
       throw Error();
   }
-} catch {
+} catch (error) {
   console.log("Target version: failed at " + stage);
-  process.exitCode = 1;
+  process.exitCode =
+    Number.isInteger(error?.exitCode) && error.exitCode > 0 && error.exitCode <= 255
+      ? error.exitCode
+      : 1;
 }

@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      CANDIDATE: a09d1a85386e8373e11a93bb016aad3713b892fc
-      CANDIDATE_TREE: 4d5c06e86bc42f43b2bbcf132c3b94e3e7f55835
+      CANDIDATE: ddd32df8452c3747059ebc31fbe03d06de24ced7
+      CANDIDATE_TREE: 346ef565f28b9eb02c8f6c923174452005093b0e
       HELPER_BLOB: 3c1dc9356239f2e175d077821f3e3179a8259a64
       CHART_TREE: 84d39f586a27ed01e6c70042d20bae2f3a1f846c
       BASELINE: 9b1d94e1eacfae39df8fc8f9e573520e27f31a72
@@ -54,6 +54,18 @@ jobs:
       - name: Recreate older archive and exercise shipping mismatch
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash validation/scripts/qualification/gateway-target-version/run older
+      - name: Runtime plan guard in offline fixture — before
+        if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run guard-plan-before
+      - name: Runtime plan guard in offline fixture — after
+        if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run guard-plan-after
+      - name: Production image guard in offline fixture — before
+        if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run guard-image-before
+      - name: Production image guard in offline fixture — after
+        if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run guard-image-after
       - name: Prepare pinned SDK overlays and one frozen dependency graph
         id: wire
         if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
