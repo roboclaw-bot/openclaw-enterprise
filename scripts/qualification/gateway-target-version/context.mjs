@@ -59,12 +59,21 @@ export function imageInputs() {
   return v;
 }
 export function clusterTarget() {
-  for (const f of [
-    ".openclaw-development",
-    "state.json",
-    "initial-admin-service-key.json",
-    "kubeconfig",
-  ]) {
+  return ownedClusterTarget(true);
+}
+// Used only after the supported keep-on-failure up returns nonzero. The local
+// key has not necessarily been issued; do not read its contents in either case.
+export function failedStartupTarget() {
+  return ownedClusterTarget(false);
+}
+function ownedClusterTarget(requireKey) {
+  assert.equal(fs.realpathSync(state), state);
+  const st = fs.lstatSync(state);
+  assert.ok(st.isDirectory() && st.uid === process.getuid() && (st.mode & 0o777) === 0o700);
+  const files = [".openclaw-development", "state.json", "kubeconfig"];
+  if (requireKey || fs.lstatSync(key, { throwIfNoEntry: false }))
+    files.push("initial-admin-service-key.json");
+  for (const f of files) {
     const p = join(state, f),
       s = fs.lstatSync(p);
     assert.ok(

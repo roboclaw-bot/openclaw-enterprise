@@ -34,6 +34,7 @@ import { stageRuntime, attestRegistryDetach, attestMountedRuntime } from "./runt
 import { sdkInputs, sdkRun } from "./sdk-wire.mjs";
 import { runCase } from "./cases.mjs";
 import { launch } from "./launch-diagnostics.mjs";
+import { inspectFailedInitialization } from "./failed-startup.mjs";
 import { upgradeGuard } from "./upgrade-guards.mjs";
 
 process.umask(0o077);
@@ -202,7 +203,14 @@ async function up() {
   );
   assert.ok(!e.OCC_DEVELOPMENT_KEEP_ON_FAILURE && !e.KUBECONFIG && !e.DOCKER_HOST);
   step("occ-dev-up");
-  await launch(occ, "up", e);
+  try {
+    // Only this child receives the documented inspection mode. The check,
+    // tests, diagnostic reads, and always-run teardown do not inherit it.
+    await launch(occ, "up", { ...e, OCC_DEVELOPMENT_KEEP_ON_FAILURE: "1" });
+  } catch (error) {
+    inspectFailedInitialization(); // Fail-closed reads report only a fixed incomplete stage.
+    throw error;
+  }
   step("dev-check");
   await launch(occ, "check", e);
 }
@@ -358,7 +366,11 @@ function down() {
             recorded.repository === "" &&
             recorded.deploymentMode === "k3d",
         );
-        quiet(occ, ["dev", "down"], { env: launchEnv(), timeout: 125000 });
+        const downEnv = launchEnv();
+        assert.ok(!downEnv.OCC_DEVELOPMENT_KEEP_ON_FAILURE);
+        quiet(occ, ["dev", "down"], { env: downEnv, timeout: 125000 });
+        assert.ok(!fs.existsSync(state));
+        console.log("Target version: occ dev down completed");
       }
       assert.equal(docker("ps", "-aq", "--filter", "label=k3d.cluster=" + name), "");
       assert.equal(docker("network", "ls", "-q", "--filter", "name=^k3d-" + name + "$"), "");
