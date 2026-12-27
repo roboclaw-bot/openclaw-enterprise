@@ -71,9 +71,24 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          if ! ./bin/occ dev up >/dev/null 2>&1; then echo "Catalog: release dev up failed"; exit 1; fi
-          if ! ./bin/occ dev check >/dev/null 2>&1; then echo "Catalog: release dev check failed"; exit 1; fi
-          echo "Catalog: release occ dev check passed"
+          guard="$GITHUB_WORKSPACE/validation/scripts/qualification/gateway-catalog/stack.py"
+          python3 -I "$guard" claim
+          modules() {
+            local m present
+            for m in iptable_nat iptable_filter iptable_mangle br_netfilter; do
+              present=false
+              if test -d "/sys/module/$m" || grep -q "^$m " /proc/modules 2>/dev/null; then present=true; fi
+              printf 'Catalog: modules %s %s=%s\n' "$1" "$m" "$present"
+            done
+          }
+          modules before
+          rc=0
+          {
+            sudo modprobe --all iptable_nat iptable_filter iptable_mangle br_netfilter
+          } >/dev/null 2>&1 || rc=$?
+          modules after
+          if (( rc != 0 )); then echo 'Catalog: failed stage=hosted-network-preflight'; exit 1; fi
+          python3 -I "$guard" up
       - name: Measure fresh, upgrade, rollback and restored 0168 catalogs
         run: |
           set -euo pipefail
@@ -85,19 +100,5 @@ jobs:
         timeout-minutes: 2
         run: bash validation/scripts/qualification/gateway-catalog/run cleanup
       - name: Stop the stock OpenShell stack
-        if: always() && env.OCC_DEVELOPMENT_STATE_DIRECTORY != ''
-        timeout-minutes: 3
-        working-directory: release
-        run: |
-          set -euo pipefail
-          state="$OCC_DEVELOPMENT_STATE_DIRECTORY"
-          if test -f "$state/state.json"; then
-            cluster=$(jq -er --arg repo "$GITHUB_WORKSPACE/release" 'select(.version==3 and .repository==$repo and .deploymentMode=="k3d" and .containerEngine=="docker" and .sandboxDriver=="openshell") | .cluster | select(test("^occ-dev-[a-z0-9]{10}$"))' "$state/state.json")
-            ./bin/occ dev down >/dev/null 2>&1
-            containers=$(docker ps -aq --filter "label=k3d.cluster=$cluster")
-            networks=$(docker network ls -q --filter "name=^k3d-$cluster$")
-            test -z "$containers$networks" && test ! -e "$state"
-            echo "Catalog: occ dev down completed"
-          else
-            echo "Catalog: no recorded release stack"
-          fi
+        if: always()
+        run: python3 -I validation/scripts/qualification/gateway-catalog/stack.py down

@@ -36,7 +36,8 @@ invoke(){
 case "$1" in
  prepare)
    stage=immutable-source
-   [[ $(git -C "$validation" show -s --format=%P HEAD) == "959fda09404b26a1e5b90a14b82c2b3757d686a1 $candidate" &&
+   [[ $(git -C "$validation" show -s --format=%P HEAD) == b752997980a27f6b5d056095c00c481c552ebf7c &&
+      $(git -C "$validation" show -s --format=%P HEAD^) == "959fda09404b26a1e5b90a14b82c2b3757d686a1 $candidate" &&
       $(git -C "$validation" rev-parse HEAD:scripts/qualification/gateway-catalog/pod.mjs) == c3f93fb826772c6a7300a05c853060b44ecc1604 ]]
    git -C "$validation" worktree add --quiet --detach "$CATALOG_SRC" "$candidate"
    [[ $(git -C "$CATALOG_SRC" rev-parse 'HEAD^{tree}') == 6cceebb201d7b2cb689a5cb0bf248d9efee9e363 &&
