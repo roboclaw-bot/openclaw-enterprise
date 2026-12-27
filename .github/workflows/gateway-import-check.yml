@@ -115,19 +115,19 @@ jobs:
           openclaw backup verify "$archive" --json | jq -e '{ok,runtimeVersion,sqliteInventoryVerified,symlinkCount}'
           export OCC_URL=http://127.0.0.1:3000
           export OCC_SERVICE_KEY_FILE="$OCC_DEVELOPMENT_STATE_DIRECTORY/initial-admin-service-key.json"
-          ns=$(check-occ namespace list -o json | jq -er 'map(select(.name=="default" and .status=="ready")) | select(length==1) | .[0].id')
+          ns=$("$RUNNER_TEMP/check-occ" namespace list -o json | jq -er 'map(select(.name=="default" and .status=="ready")) | select(length==1) | .[0].id')
           export OCC_NAMESPACE="$ns"
-          inventory() { for kind in agent credential-source; do check-occ "$kind" list -o json | jq -c 'map(.id)|sort'; done; }
+          inventory() { for kind in agent credential-source; do "$RUNNER_TEMP/check-occ" "$kind" list -o json | jq -c 'map(.id)|sort'; done; }
           before=$(inventory)
           args=(agent import --check --archive "$archive" -o json)
-          if parent-occ "${args[@]}" >"$RUNNER_TEMP/parent.log" 2>&1; then exit 1; fi
+          if "$RUNNER_TEMP/parent-occ" "${args[@]}" >"$RUNNER_TEMP/parent.log" 2>&1; then exit 1; fi
           grep -Eq 'unknown (command|flag)|unrecognized command' "$RUNNER_TEMP/parent.log"
           echo "Parent $BEFORE_SHA refused the missing command"
           echo "Candidate $CANDIDATE_SHA: occ agent import --check --archive FILE -o json"
-          check-occ "${args[@]}" >"$RUNNER_TEMP/report.json"
+          "$RUNNER_TEMP/check-occ" "${args[@]}" >"$RUNNER_TEMP/report.json"
           jq -e 'select(.archiveVerified and .dedicatedOpenClaw and .versionMatch=="unchecked" and .imported==false) | del(.namespaceId)' "$RUNNER_TEMP/report.json"
           head -c 32 "$archive" >"$RUNNER_TEMP/broken.tar.gz"
-          if check-occ agent import --check --archive "$RUNNER_TEMP/broken.tar.gz" >"$RUNNER_TEMP/invalid.log" 2>&1; then exit 1; fi
+          if "$RUNNER_TEMP/check-occ" agent import --check --archive "$RUNNER_TEMP/broken.tar.gz" >"$RUNNER_TEMP/invalid.log" 2>&1; then exit 1; fi
           grep -q 'OpenClaw could not verify the backup' "$RUNNER_TEMP/invalid.log"
           if grep -q 'broken.tar.gz' "$RUNNER_TEMP/invalid.log"; then exit 1; fi
           test "$(inventory)" = "$before"
