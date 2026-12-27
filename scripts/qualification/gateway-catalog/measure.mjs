@@ -12,9 +12,10 @@ const env = process.env,
   src = env.CATALOG_SRC,
   priv = env.CATALOG_ROOT,
   project = env.CATALOG_PROJECT;
-const candidate = "c60b3f9eee4025eedf506d0ae1fd0d01e091152f";
-const control = "95d0ec0384b7c752fb2819608125f453453cd2a98758044bb3b114214c5cfe3f";
-const sqlHash = "a912e46951f57dbcc1472f5d518d3727e2f3967989366578d5d69d47265913e9";
+const candidate = "3100ff98875273f6e2105f2b8bb6f6fcc7946e8d";
+const control = "07d02aa18c2bb2d36c07ead1351c17ad60b650d07e381fa125e29fd554cb5cb0";
+const restoreControl = "c314e6b01c1bbeec82ed76489fd7adb2f302234e8a201072369dcf372e6b4203";
+const sqlHash = "462261b55fd5cae3577937c3fbc0df1e3d338173dab0f742075a3174d489a5a6";
 const hex = /^[0-9a-f]{64}$/;
 function cmd(name, args) {
   return execFileSync(name, args, {
@@ -73,14 +74,17 @@ async function main() {
   assert.match(project, /^oce-catalog-[0-9]+-[0-9]+$/);
   mark("git-pins");
   assert.equal(git("rev-parse", "HEAD"), candidate);
-  assert.equal(git("rev-parse", "HEAD^{tree}"), "5263bd3322b85b29adfd07ff776b493124861df3");
+  assert.equal(git("rev-parse", "HEAD^{tree}"), "6cceebb201d7b2cb689a5cb0bf248d9efee9e363");
   const test = "tests/integration/postgres-migration-compatibility.test.mjs";
   for (const [f, id] of Object.entries({
-    "migrations/meta/_journal.json": "59acb10a027ea0799a88d21ac1bdecaac8fd29ac",
+    "migrations/meta/_journal.json": "f20faf57c6824a5cd4b567b30ec9ff4f321eeeb0",
+    "migrations/0168_gateway_version_continuations.sql": "6994af6e141ba7096164c1afb56162215179b7e7",
+    "migrations/0167_gateway_version_placements.sql": "134a91746c31007c3aae206e2d78f1fb3f548d87",
+    "scripts/migration-history.mjs": "3a1032f293523ccbd070964097d0d2c6c64a8864",
     [test]: "051ce546acddda45587a94835b04ed379498ad10",
     "scripts/migration-catalog.ts": "e9e0f0e2760478d54a9b9a15d211fdcb254f7ac8",
     "migrations/init-local.sql": "9ec4124dffef0fec0d70115cdba766728f3d8b3a",
-    "migrations/meta/_canonical-history.json": "d8e00e70886e82d2cb4b2deb55842f0dd1d43ee3",
+    "migrations/meta/_canonical-history.json": "f9de9a44ed24191b83f045c2e0c81b68de297681",
     "pnpm-lock.yaml": "baa8b43f4e8c44d18b6cd7cc515744c9198e0933",
   }))
     assert.equal(git("hash-object", f), id);
@@ -90,12 +94,17 @@ async function main() {
     providerMigrationsDirectory = join(src, "tests/fixtures/migrations/provider-completed");
   const j = JSON.parse(await readFile(join(migrationsDirectory, "meta/_journal.json"))),
     m = JSON.parse(await readFile(join(migrationsDirectory, "meta/_canonical-history.json")));
-  assert.equal(j.entries.length, 165);
-  assert.equal(m.entries.length, 164);
+  assert.equal(j.entries.length, 166);
+  assert.equal(m.entries.length, 165);
   assert.equal(m.catalogs.completed, control);
-  assert.equal(m.catalogs.preGatewayVersionPlacements, control);
-  assert.equal(j.entries.at(-1).tag, "0167_gateway_version_placements");
-  assert.equal(m.entries.at(-1).tag, "0166_gateway_version_checks");
+  assert.equal(m.logicalRestoreCatalogs[control].length, 9);
+  assert(m.logicalRestoreCatalogs[control].includes(restoreControl));
+  assert.equal(
+    m.catalogs.preGatewayVersionPlacements,
+    "95d0ec0384b7c752fb2819608125f453453cd2a98758044bb3b114214c5cfe3f",
+  );
+  assert.equal(j.entries.at(-1).tag, "0168_gateway_version_continuations");
+  assert.equal(m.entries.at(-1).tag, "0167_gateway_version_placements");
   assert.deepEqual(
     j.entries.slice(0, -1),
     m.entries.map(({ sha256, ...rest }) => rest),
@@ -108,7 +117,7 @@ async function main() {
   );
   const canonical = [...m.entries, { ...j.entries.at(-1), sha256: sqlHash }];
   const provider = [...m.compatibleLineages.providerCompleted.entries, ...canonical.slice(31)];
-  assert.equal(provider.length, 165);
+  assert.equal(provider.length, 166);
   const source = await readFile(join(src, test), "utf8");
   // Take the historical lower bounds from the pinned restore test, using the
   // effective journal length including the migration under measurement.
@@ -129,7 +138,19 @@ async function main() {
       (_, i) => Number(selector[2]) + i,
     ),
   ];
-  assert.deepEqual(restorePrefixes, [51, ...Array.from({ length: 102 }, (_, i) => 63 + i)]);
+  assert.deepEqual(restorePrefixes, [51, ...Array.from({ length: 103 }, (_, i) => 63 + i)]);
+  // Classify only the already-published 0167 prefixes, never the unregistered suffix.
+  const historySource = await readFile(join(src, "scripts/migration-history.mjs"), "utf8");
+  const cs = historySource.indexOf("function catalogAtMigrationCount("),
+    ce = historySource.indexOf("\n}", cs);
+  assert(cs >= 0 && ce > cs);
+  const { catalogAtMigrationCount: oldName } = await import(
+    "data:text/javascript;base64," +
+      Buffer.from("export " + historySource.slice(cs, ce + 2)).toString("base64")
+  );
+  assert.equal(oldName(164, 165), "preGatewayVersionPlacements");
+  assert.equal(oldName(165, 165), "completed");
+  assert(restorePrefixes.every((n) => hex.test(m.catalogs[oldName(n, 165)])));
   const setText = source.match(/const providerMigrationTags = new Set\(\[([\s\S]*?)\]\);/);
   assert.ok(setText);
   const providerMigrationTags = new Set(
@@ -303,40 +324,113 @@ async function main() {
       return d;
     };
     const append = async (db, from) => {
-      await stock.installCanonicalPrefix(db, 165, { from });
+      await stock.installCanonicalPrefix(db, 166, { from });
     };
-    // Qualify both known predecessor catalogs before emitting any new digest.
+    let freshDigest, restoredFreshDigest;
+    const restoredUpgrade = new Map();
     await withDBs(async (t) => {
-      const native = new Map();
+      const native = new Map(),
+        restoredPrior = new Map();
       for (const lineage of ["canonical", "provider"]) {
         const expected = lineage === "canonical" ? canonical : provider;
         mark("native-prefix-" + lineage);
-        const db = await stock.historyDatabase(t, fixture, "native", { lineage, prefix: 164 });
-        const predecessor = await ledger(db, expected.slice(0, 164));
-        const prior = await digest(db);
-        assert.equal(prior, control);
-        receipt("0166 " + lineage + " count=164", prior);
-        native.set(lineage, { db, expected, predecessor });
+        const db = await stock.historyDatabase(t, fixture, "native", { lineage, prefix: 165 });
+        const prior = await ledger(db, expected.slice(0, 165));
+        assert.equal(await digest(db), control);
+        receipt("0167 native-" + lineage + " count=165", control);
+        native.set(lineage, { db, expected, prior });
+        mark("restored-prefix-" + lineage);
+        const copy = await restore(t, await fixture.dump(db.name));
+        assert.deepEqual(await ledger(copy, expected.slice(0, 165)), prior);
+        assert.equal(await digest(copy), restoreControl);
+        receipt("0167 restore-" + lineage + " count=165", restoreControl);
+        restoredPrior.set(lineage, copy);
       }
-      for (const [lineage, { db, expected, predecessor }] of native) {
+      mark("fresh-full-journal");
+      const fresh = await stock.historyDatabase(t, fixture, "fresh");
+      assert.deepEqual(await stock.historyReceipts(fresh.migrator), []);
+      assert.equal(
+        (
+          await fresh.migrator.query(
+            "SELECT to_regclass('drizzle.__drizzle_migrations') IS NULL AS empty",
+          )
+        ).rows[0].empty,
+        true,
+      );
+      await migrate(drizzle(fresh.migrator), { migrationsFolder: migrationsDirectory });
+      const freshRows = await ledger(fresh, canonical);
+      freshDigest = await digest(fresh);
+      receipt("0168 fresh count=166", freshDigest);
+      mark("fresh-logical-restore");
+      const copy = await restore(t, await fixture.dump(fresh.name));
+      assert.deepEqual(await ledger(copy, canonical), freshRows);
+      restoredFreshDigest = await digest(copy);
+      receipt("0168 restore-fresh count=166", restoredFreshDigest);
+
+      // A private migrator-owned name collision at a late statement in the exact suffix.
+      // The sentinel is never attached to a trigger, invoked, or granted to the application.
+      mark("rollback-0168");
+      const rb = await stock.historyDatabase(t, fixture, "rollback", { prefix: 165 });
+      const rbRows = await ledger(rb, canonical.slice(0, 165));
+      assert.equal(await digest(rb), control);
+      await rb.migrator.query(
+        "CREATE FUNCTION occ.require_gateway_version_defer() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$; REVOKE ALL ON FUNCTION occ.require_gateway_version_defer() FROM PUBLIC",
+      );
+      const before = await migrationCatalog(rb.migrator);
+      let collided = false;
+      try {
+        await append(rb, 165);
+      } catch (err) {
+        for (let e = err, i = 0; e && i < 8; i++, e = e.cause) {
+          if (e.code === "42723" && /require_gateway_version_defer/.test(e.message ?? ""))
+            collided = true;
+        }
+      }
+      assert.equal(collided, true);
+      assert.deepEqual(await ledger(rb, canonical.slice(0, 165)), rbRows);
+      assert.deepEqual(await migrationCatalog(rb.migrator), before);
+      assert.equal(
+        (
+          await rb.migrator.query(
+            "SELECT to_regclass('occ.gateway_version_continuations') IS NULL AS absent",
+          )
+        ).rows[0].absent,
+        true,
+      );
+      await rb.migrator.query("DROP FUNCTION occ.require_gateway_version_defer()");
+      assert.equal(await digest(rb), control);
+      console.log(
+        "Catalog: rollback=verified sqlstate=42723 predecessor-receipts=165 catalog=unchanged",
+      );
+
+      for (const [lineage, { db, expected, prior }] of native) {
         mark("native-completion-" + lineage);
-        await append(db, 164);
+        await append(db, 165);
         const receipts = await ledger(db, expected);
-        assert.deepEqual(receipts.slice(0, 164), predecessor);
-        receipt("0167 native-" + lineage + " count=165", await digest(db));
+        assert.deepEqual(receipts.slice(0, 165), prior);
+        const d = await digest(db);
+        receipt("0168 native-" + lineage + " count=166", d);
+        assert.equal(d, freshDigest);
         mark("restore-completion-" + lineage);
-        const archive = await fixture.dump(db.name);
-        assert.equal(archive.subarray(0, 5).toString(), "PGDMP");
-        const restored = await restore(t, archive);
+        const restored = await restore(t, await fixture.dump(db.name));
         assert.deepEqual(await ledger(restored, expected), receipts);
-        receipt("0167 restore-" + lineage + " count=165", await digest(restored));
+        const rd = await digest(restored);
+        receipt("0168 restore-" + lineage + " count=166", rd);
+        assert.equal(rd, restoredFreshDigest);
+        mark("upgrade-restored-" + lineage);
+        const from = restoredPrior.get(lineage);
+        await append(from, 165);
+        assert.deepEqual((await ledger(from, expected)).slice(0, 165), prior);
+        const ud = await digest(from);
+        receipt("0168 upgrade-restored-" + lineage + " count=166", ud);
+        restoredUpgrade.set(lineage, ud);
       }
     });
     const prefixes = [
       canonical.length - 1,
       ...restorePrefixes.filter((n) => n !== canonical.length - 1),
     ];
-    assert.equal(new Set(prefixes).size, 103);
+    assert.equal(new Set(prefixes).size, 104);
     const deadline = Number(env.CATALOG_START) * 1000 + 22.75 * 60000;
     let prev;
     for (const prefix of prefixes) {
@@ -349,7 +443,7 @@ async function main() {
       const archive = await fixture.dump(tm);
       assert.equal(archive.subarray(0, 5).toString(), "PGDMP");
       // Keep only the most recent earlier template (and the known control).
-      if (prev && prev[0] !== 164) {
+      if (prev && prev[0] !== 165) {
         await stock.historyAdmin(fixture, "postgres", "DROP DATABASE " + prev[1]);
         fixture.templateCache.created.delete(prev[1]);
         fixture.templateCache.ready.get("canonical").delete(prev[0]);
@@ -360,14 +454,21 @@ async function main() {
       const task = withDBs(async (t) => {
         const restored = await restore(t, archive);
         const predecessor = await ledger(restored, canonical.slice(0, prefix));
+        step = "restored-prefix-control";
+        const published = m.catalogs[oldName(prefix, 165)];
+        const actual = await digest(restored);
+        assert(
+          actual === published || (m.logicalRestoreCatalogs[published] ?? []).includes(actual),
+        );
         step = "prefix-suffix";
         await append(restored, prefix);
         const complete = await ledger(restored, canonical);
         assert.deepEqual(complete.slice(0, prefix), predecessor);
         step = "prefix-digest";
         const d = await digest(restored);
+        if (prefix === 165) assert.equal(d, restoredUpgrade.get("canonical"));
         done.set(prefix, d);
-        receipt("0167 prefix=" + prefix + " count=165", d);
+        receipt("0168 prefix=" + prefix + " count=166", d);
       }).catch(() => {
         failed = true;
         console.log("Catalog: failed stage=" + step + " prefix=" + prefix);
@@ -383,6 +484,15 @@ async function main() {
     await Promise.allSettled(active);
     try {
       await stock.cleanupHistoryTemplates(fixture);
+      assert.deepEqual(
+        (
+          await fixture.admin.query(
+            "SELECT datname FROM pg_database WHERE NOT datistemplate ORDER BY datname",
+          )
+        ).rows.map((r) => r.datname),
+        ["openclaw_enterprise", "postgres"],
+      );
+      console.log("Catalog: databases-and-templates-removed");
     } finally {
       try {
         await fixture.admin.end();

@@ -9,7 +9,7 @@ trap finish EXIT
 printf 'Catalog: stage=environment\n'
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 &&
    ${GITHUB_REPOSITORY:-} == roboclaw-bot/openclaw-enterprise && ${GITHUB_ACTOR:-} == roboclaw-bot && ${GITHUB_EVENT_NAME:-} == push &&
-   ${GITHUB_REF:-} == refs/heads/validation/gateway-import-check && ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]*$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[1-9][0-9]*$ &&
+   ${GITHUB_REF:-} == refs/heads/validation/gateway-import-check && ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]*$ && ${GITHUB_RUN_ATTEMPT:-} == 1 &&
    ${CATALOG_START:-} =~ ^[0-9]+$ && -z ${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${KUBECONFIG:-}${OCC_SERVICE_KEY_FILE:-}${OCC_TEST_DATABASE_URL:-} ]]
 export CATALOG_PROJECT="oce-catalog-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 export CATALOG_ROOT="${RUNNER_TEMP:?}/$CATALOG_PROJECT"
@@ -17,7 +17,7 @@ export CATALOG_SRC="$GITHUB_WORKSPACE/measurement"
 validation="$GITHUB_WORKSPACE/validation"
 release="$GITHUB_WORKSPACE/release"
 export OCC_DEVELOPMENT_STATE_DIRECTORY="$RUNNER_TEMP/disposable-state"
-candidate=c60b3f9eee4025eedf506d0ae1fd0d01e091152f
+candidate=3100ff98875273f6e2105f2b8bb6f6fcc7946e8d
 [[ $(git -C "$validation" rev-parse HEAD) == "$GITHUB_SHA" && $(git -C "$release" rev-parse HEAD) == 433db8334ceb6f1c23b4d0ababe67899fcb76112 ]]
 [[ $(realpath -e "$RUNNER_TEMP") == "$RUNNER_TEMP" ]]
 if [[ $1 == prepare ]]; then
@@ -31,15 +31,16 @@ invoke(){
      CATALOG_SRC="$CATALOG_SRC" CATALOG_PROJECT="$CATALOG_PROJECT" CATALOG_ROOT="$CATALOG_ROOT" CATALOG_RELEASE="$release" \
      CATALOG_START="$CATALOG_START" OCC_DEVELOPMENT_STATE_DIRECTORY="$OCC_DEVELOPMENT_STATE_DIRECTORY" \
      node "$validation/scripts/qualification/gateway-catalog/measure.mjs" "$1" | \
-     grep --line-buffered -E '^Catalog: (stage=[a-z0-9-]{1,40}|immutable input types and dependencies verified|owned (Pod|namespace) absent|namespace (not claimed|absent)|PostgreSQL=18\.6 Drizzle=0\.45\.4 bootstrap=stock roles=verified loopback=verified|(0166 (canonical|provider) count=164|0167 (native-(canonical|provider)|restore-(canonical|provider)|prefix=[0-9]{1,3}) count=165) digest=[0-9a-f]{64}|completed-prefixes=[0-9]{1,3} requested=103|failed stage=[a-z0-9-]{1,40}( prefix=[0-9]{1,3})?)$'
+     grep --line-buffered -E '^Catalog: (stage=[a-z0-9-]{1,40}|immutable input types and dependencies verified|owned (Pod|namespace) absent|namespace (not claimed|absent)|PostgreSQL=18\.6 Drizzle=0\.45\.4 bootstrap=stock roles=verified loopback=verified|(0167 (native|restore)-(canonical|provider) count=165|0168 (fresh|restore-fresh|(native|restore|upgrade-restored)-(canonical|provider)|prefix=[0-9]{1,3}) count=166) digest=[0-9a-f]{64}|rollback=verified sqlstate=42723 predecessor-receipts=165 catalog=unchanged|databases-and-templates-removed|completed-prefixes=[0-9]{1,3} requested=104|failed stage=[a-z0-9-]{1,40}( prefix=[0-9]{1,3})?)$'
 }
 case "$1" in
  prepare)
    stage=immutable-source
-   git -C "$validation" merge-base --is-ancestor "$candidate" "$GITHUB_SHA"
+   [[ $(git -C "$validation" show -s --format=%P HEAD) == "959fda09404b26a1e5b90a14b82c2b3757d686a1 $candidate" &&
+      $(git -C "$validation" rev-parse HEAD:scripts/qualification/gateway-catalog/pod.mjs) == c3f93fb826772c6a7300a05c853060b44ecc1604 ]]
    git -C "$validation" worktree add --quiet --detach "$CATALOG_SRC" "$candidate"
-   [[ $(git -C "$CATALOG_SRC" rev-parse 'HEAD^{tree}') == 5263bd3322b85b29adfd07ff776b493124861df3 &&
-      $(git -C "$CATALOG_SRC" rev-parse HEAD:migrations) == 19d7ac8a359c8239fea3f21159b5f10a71b40b73 &&
+   [[ $(git -C "$CATALOG_SRC" rev-parse 'HEAD^{tree}') == 6cceebb201d7b2cb689a5cb0bf248d9efee9e363 &&
+      $(git -C "$CATALOG_SRC" rev-parse HEAD:migrations) == c9c25bc65268c38c7a130da529543e1c36c393c7 &&
       $(git -C "$CATALOG_SRC" rev-parse HEAD:tests/fixtures/migrations/provider-completed) == 619f5f8d680d2db3553c5a7db188c9f9baae8fed ]]
    stage=frozen-dependencies
    sum=81350b07e53c9538a02f1f2303b4290fa2d7be04e56e2a970c4cc4b417dc761de196edabd49d55c7dc9580db81007c44143e4e3d7e462b3000d23c255122d065
