@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # One hosted measurement, no candidate controller or migration admission changes.
-set -euo pipefail
+set -Eeuo pipefail
 umask 077
 exec 2>/dev/null
 stage=environment
-trap 'printf "Catalog: failed stage=%s\n" "$stage"' ERR
+finish(){ rc=$?; if (( rc )); then printf 'Catalog: failed stage=%s\n' "$stage"; fi; }
+trap finish EXIT
+printf 'Catalog: stage=environment\n'
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 &&
    ${GITHUB_REPOSITORY:-} == roboclaw-bot/openclaw-enterprise && ${GITHUB_ACTOR:-} == roboclaw-bot && ${GITHUB_EVENT_NAME:-} == push &&
    ${GITHUB_REF:-} == refs/heads/validation/gateway-import-check && ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]*$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[1-9][0-9]*$ &&
@@ -15,9 +17,7 @@ export CATALOG_SRC="$GITHUB_WORKSPACE/measurement"
 validation="$GITHUB_WORKSPACE/validation"
 release="$GITHUB_WORKSPACE/release"
 export OCC_DEVELOPMENT_STATE_DIRECTORY="$RUNNER_TEMP/disposable-state"
-export DOCKER_HOST=unix:///var/run/docker.sock
 candidate=ddd32df8452c3747059ebc31fbe03d06de24ced7
-image=docker.io/library/postgres:18.6@sha256:86c951e05bf56c93d95d397747fb8820ac76cc3bedb78f43abd83eedbe3666ae
 [[ $(git -C "$validation" rev-parse HEAD) == "$GITHUB_SHA" && $(git -C "$release" rev-parse HEAD) == 433db8334ceb6f1c23b4d0ababe67899fcb76112 ]]
 [[ $(realpath -e "$RUNNER_TEMP") == "$RUNNER_TEMP" ]]
 if [[ $1 == prepare ]]; then
@@ -26,12 +26,13 @@ if [[ $1 == prepare ]]; then
 fi
 if [[ $1 == cleanup && ! -e $CATALOG_ROOT ]]; then exit 0; fi
 [[ -O $CATALOG_ROOT && $(stat -c %a "$CATALOG_ROOT") == 700 && $(realpath -e "$CATALOG_ROOT") == "$CATALOG_ROOT" && $(cat "$CATALOG_ROOT/owner") == "$CATALOG_PROJECT" ]]
-export OPENCLAW_CI_POSTGRES_PORT=0 OPENCLAW_CI_POSTGRES_INIT_SQL="$CATALOG_SRC/migrations/init-local.sql"
-compose(){ docker compose -p "$CATALOG_PROJECT" -f "$CATALOG_SRC/compose.postgres.ci.yaml" -f "$CATALOG_ROOT/fixture.json" "$@"; }
-objects(){
-  docker "$1" ls -q "${@:2}" --filter "label=com.docker.compose.project=$CATALOG_PROJECT"
+invoke(){
+   env -i PATH="$PATH" HOME="$CATALOG_ROOT" TMPDIR="$CATALOG_ROOT/tmp" \
+     CATALOG_SRC="$CATALOG_SRC" CATALOG_PROJECT="$CATALOG_PROJECT" CATALOG_ROOT="$CATALOG_ROOT" CATALOG_RELEASE="$release" \
+     CATALOG_START="$CATALOG_START" OCC_DEVELOPMENT_STATE_DIRECTORY="$OCC_DEVELOPMENT_STATE_DIRECTORY" \
+     node "$validation/scripts/qualification/gateway-catalog/measure.mjs" "$1" | \
+     grep --line-buffered -E '^Catalog: (stage=[a-z0-9-]{1,40}|immutable input types and dependencies verified|owned (Pod|namespace) absent|namespace (not claimed|absent)|PostgreSQL=18\.6 Drizzle=0\.45\.4 bootstrap=stock roles=verified loopback=verified|(0165 (canonical|provider) count=163|0166 (native-(canonical|provider)|restore-(canonical|provider)|prefix=[0-9]{1,3}) count=164) digest=[0-9a-f]{64}|completed-prefixes=[0-9]{1,3} requested=102|failed stage=[a-z0-9-]{1,40}( prefix=[0-9]{1,3})?)$'
 }
-absent(){ local a b c; a=$(objects container -a) && b=$(objects network) && c=$(objects volume) && [[ -z $a$b$c ]]; }
 case "$1" in
  prepare)
    stage=immutable-source
@@ -51,41 +52,17 @@ case "$1" in
    export PATH="$CATALOG_ROOT/bin:$PATH"
    cd "$CATALOG_SRC"; [[ $(pnpm --version) == 11.15.1 ]]
    pnpm --filter '@openclaw-enterprise/occ...' install --frozen-lockfile --ignore-scripts --store-dir "$CATALOG_ROOT/store" >/dev/null
+   stage=input-validation
+   invoke inputs
    printf 'Catalog: frozen candidate dependencies verified\n'
    ;;
  measure)
-   stage=owned-stock-stack
-   s="$OCC_DEVELOPMENT_STATE_DIRECTORY"
-   [[ $(realpath -e "$s") == "$s" && -O $s && $(stat -c %a "$s/state.json") == 600 ]]
-   cluster=$(jq -er --arg repo "$release" 'select(.version==3 and .deploymentMode=="k3d" and .repository==$repo and .sandboxDriver=="openshell" and .computeDriver=="kubernetes" and .containerEngine=="docker" and .apiPort==3000) | .cluster | select(test("^occ-dev-[a-z0-9]{10}$"))' "$s/state.json")
-   docker inspect "k3d-$cluster-serverlb" | jq -e --arg c "$cluster" '.[0] | .State.Running and .Config.Labels["k3d.cluster"]==$c and .NetworkSettings.Ports["30080/tcp"]==[{"HostIp":"127.0.0.1","HostPort":"3000"}]' >/dev/null
-   stage=private-fixture
-   [[ $(git -C "$CATALOG_SRC" hash-object migrations/init-local.sql) == 9ec4124dffef0fec0d70115cdba766728f3d8b3a ]]
-   absent
-   for item in "network:${CATALOG_PROJECT}_default" "volume:${CATALOG_PROJECT}_occ_postgres_data"; do
-     [[ -z $(docker "${item%%:*}" ls --filter "name=^${item#*:}$" -q) ]]
-   done
-   # Only the new project gets these CI-only durability options. It never mounts
-   # the stock stack's volume, joins its network, or uses its database credentials.
-   jq -n --arg image "$image" '{services:{postgres:{image:$image,command:["postgres","-c","fsync=off","-c","synchronous_commit=off","-c","full_page_writes=off"]}}}' >"$CATALOG_ROOT/fixture.json"
-   compose config --format json | jq -e --arg p "$CATALOG_PROJECT" --arg im "$image" --arg init "$OPENCLAW_CI_POSTGRES_INIT_SQL" '.name==$p and (.services|keys)==["postgres"] and .services.postgres.image==$im and (.services.postgres.ports|length)==1 and .services.postgres.ports[0].host_ip=="127.0.0.1" and .services.postgres.ports[0].target==5432 and (.volumes|keys)==["occ_postgres_data"] and .volumes.occ_postgres_data.name==($p+"_occ_postgres_data") and (.services.postgres.volumes|any(.type=="bind" and .source==$init and .read_only==true))' >/dev/null
-   touch "$CATALOG_ROOT/claimed"
-   compose up -d --wait --wait-timeout 90 >/dev/null
-   stage=catalog-measurement
-   export TMPDIR="$CATALOG_ROOT/tmp"
-   # No application credentials or OCC settings are passed to migration tests.
-   env -i PATH="$PATH" HOME="$CATALOG_ROOT" TMPDIR="$TMPDIR" DOCKER_HOST="$DOCKER_HOST" CATALOG_SRC="$CATALOG_SRC" CATALOG_PROJECT="$CATALOG_PROJECT" CATALOG_ROOT="$CATALOG_ROOT" CATALOG_START="$CATALOG_START" \
-     node "$validation/scripts/qualification/gateway-catalog/measure.mjs" | grep --line-buffered -E '^Catalog: (PostgreSQL=18\.6 Drizzle=0\.45\.4 bootstrap=stock roles=verified loopback=verified|(0165 (canonical|provider) count=163|0166 (native-(canonical|provider)|restore-(canonical|provider)|prefix=[0-9]{1,3}) count=164) digest=[0-9a-f]{64}|completed-prefixes=[0-9]{1,3} requested=102|failed stage=[a-z0-9-]{1,40}( prefix=[0-9]{1,3})?)$'
+   stage=pod-measurement
+   invoke measure
    ;;
  cleanup)
-   stage=fixture-teardown
-   if [[ -f $CATALOG_ROOT/claimed ]]; then
-     compose down --volumes --timeout 8 >/dev/null
-     absent
-     printf 'Catalog: private fixture container network volume removed\n'
-   else
-     printf 'Catalog: fixture not claimed\n'
-   fi
+   stage=pod-namespace-teardown
+   invoke cleanup
    rm -rf -- "$CATALOG_ROOT"
    ;;
  *) exit 2;;

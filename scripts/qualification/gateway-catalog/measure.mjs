@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { promisify } from "node:util";
+import { startPod, cleanup } from "./pod.mjs";
 
 const env = process.env,
   src = env.CATALOG_SRC,
@@ -15,10 +15,7 @@ const env = process.env,
 const candidate = "ddd32df8452c3747059ebc31fbe03d06de24ced7";
 const control = "4a35399b6925a03d331bafa961b395976dd3d764ddde169cd800a8b6164a04d4";
 const sqlHash = "c71edbb4b9c0621b01dd48915ccb8c3c5d69720a8bc2f1e4c26bba4dd963a592";
-const pgImage =
-  "docker.io/library/postgres:18.6@sha256:86c951e05bf56c93d95d397747fb8820ac76cc3bedb78f43abd83eedbe3666ae";
 const hex = /^[0-9a-f]{64}$/;
-const execFileAsync = promisify(execFile);
 function cmd(name, args) {
   return execFileSync(name, args, {
     encoding: "utf8",
@@ -27,11 +24,9 @@ function cmd(name, args) {
     maxBuffer: 8 << 20,
   }).trim();
 }
-const docker = (...args) => cmd("docker", ["--host", "unix:///var/run/docker.sock", ...args]);
 const git = (...args) => cmd("git", ["-C", src, ...args]);
 const hash = (b) => createHash("sha256").update(b).digest("hex");
 const names = [
-  "historyAdministrator",
   "historyAdmin",
   "historyDatabaseName",
   "createHistoryTemplateCache",
@@ -40,12 +35,9 @@ const names = [
   "ensurePrefixTemplate",
   "cleanupHistoryTemplates",
   "historyDatabase",
-  "connectHistoryDatabase",
   "installCanonicalPrefix",
   "installProviderCompletedHistory",
   "historyReceipts",
-  "dumpHistoryArchive",
-  "restoreHistoryArchive",
 ];
 function stockText(file) {
   const text = names
@@ -59,7 +51,7 @@ function stockText(file) {
     })
     .join("\n\n");
   return (
-    "export function stock(bind){const {assert,pg,execFileAsync,randomUUID,mkdtemp,mkdir,readFile,writeFile,rm,tmpdir,join,createHash,drizzle,migrate,migrationsDirectory,providerMigrationsDirectory,providerMigrationTags}=bind;\n" +
+    "export function stock(bind){const {assert,pg,connectHistoryDatabase,randomUUID,mkdtemp,mkdir,readFile,writeFile,rm,tmpdir,join,createHash,drizzle,migrate,migrationsDirectory,providerMigrationsDirectory,providerMigrationTags}=bind;\n" +
     text +
     "\nreturn {" +
     names.join(",") +
@@ -67,6 +59,11 @@ function stockText(file) {
   );
 }
 let stage = "inputs";
+const mark = (fixed) => {
+  stage = fixed;
+  console.log("Catalog: stage=" + fixed);
+};
+
 const receipt = (key, d) => {
   assert.match(d, hex);
   console.log("Catalog: " + key + " digest=" + d);
@@ -74,7 +71,7 @@ const receipt = (key, d) => {
 async function main() {
   assert.equal(process.versions.node, "24.22.1");
   assert.match(project, /^oce-catalog-[0-9]+-[0-9]+$/);
-  assert.equal(env.DOCKER_HOST, "unix:///var/run/docker.sock");
+  mark("git-pins");
   assert.equal(git("rev-parse", "HEAD"), candidate);
   assert.equal(git("rev-parse", "HEAD^{tree}"), "346ef565f28b9eb02c8f6c923174452005093b0e");
   const test = "tests/integration/postgres-migration-compatibility.test.mjs";
@@ -87,6 +84,7 @@ async function main() {
   }))
     assert.equal(git("hash-object", f), id);
   assert.equal(git("status", "--porcelain", "--untracked-files=all"), "");
+  mark("migration-inputs");
   const migrationsDirectory = join(src, "migrations"),
     providerMigrationsDirectory = join(src, "tests/fixtures/migrations/provider-completed");
   const j = JSON.parse(await readFile(join(migrationsDirectory, "meta/_journal.json"))),
@@ -116,27 +114,73 @@ async function main() {
     [...setText[1].matchAll(/"([a-z0-9_]+)"/g)].map((x) => x[1]),
   );
   assert.equal(providerMigrationTags.size, 5);
+  mark("dependency-versions");
   const dep = createRequire(join(src, "packages/occ/package.json"));
   const { drizzle } = dep("drizzle-orm/node-postgres"),
     { migrate } = dep("drizzle-orm/node-postgres/migrator"),
     pg = dep("pg");
   const { dirname } = await import("node:path");
-  assert.equal(
-    JSON.parse(
-      await readFile(join(dirname(dep.resolve("drizzle-orm/node-postgres")), "../package.json")),
-    ).version,
-    "0.45.4",
+  async function version(spec, name) {
+    let dir = dirname(dep.resolve(spec));
+    for (let i = 0; i < 8; i++) {
+      try {
+        const pkg = JSON.parse(await readFile(join(dir, "package.json"), "utf8"));
+        if (pkg.name === name) return pkg.version;
+      } catch {}
+      dir = dirname(dir);
+    }
+    throw Error();
+  }
+  assert.equal(await version("drizzle-orm/node-postgres", "drizzle-orm"), "0.45.4");
+  assert.equal(await version("pg", "pg"), "8.23.1");
+  assert.ok(
+    typeof pg.Client === "function" &&
+      typeof pg.Pool === "function" &&
+      typeof drizzle === "function" &&
+      typeof migrate === "function",
   );
-  assert.equal(dep("pg/package.json").version, "8.23.1");
+  mark("catalog-exports");
   const { catalogDigest, migrationCatalog } = await import(
     pathToFileURL(join(src, "scripts/migration-catalog.ts"))
   );
-  const lib = join(priv, "stock.mjs");
-  await writeFile(lib, stockText(source), { mode: 0o600, flag: "wx" });
-  const stock = (await import(pathToFileURL(lib))).stock({
+  assert.ok(typeof catalogDigest === "function" && typeof migrationCatalog === "function");
+  mark("stock-helper-bindings");
+  async function connectHistoryDatabase(fixture, name, clients) {
+    const m = new URL(fixture.migrationUrl),
+      a = new URL(fixture.applicationUrl);
+    m.pathname = a.pathname = "/" + name;
+    const migrator = new pg.Client({ connectionString: m.toString() }),
+      app = new pg.Client({ connectionString: a.toString() });
+    clients.push(migrator, app);
+    await migrator.connect();
+    await app.connect();
+    for (const [client, role] of [
+      [migrator, "occ_migrator"],
+      [app, "occ_app"],
+    ]) {
+      const r = await client.query(
+        "select current_user,session_user,current_database() db,current_setting('cluster_name') owner",
+      );
+      assert.deepEqual(r.rows, [
+        { current_user: role, session_user: role, db: name, owner: fixture.serverUid },
+      ]);
+    }
+    return {
+      ...fixture,
+      name,
+      migrationUrl: m.toString(),
+      applicationUrl: a.toString(),
+      migrator,
+      app,
+    };
+  }
+  const lib = (
+    await import("data:text/javascript;base64," + Buffer.from(stockText(source)).toString("base64"))
+  ).stock;
+  const stock = lib({
     assert,
     pg,
-    execFileAsync,
+    connectHistoryDatabase,
     randomUUID,
     mkdtemp,
     mkdir,
@@ -152,59 +196,34 @@ async function main() {
     providerMigrationsDirectory,
     providerMigrationTags,
   });
-  stage = "fixture-ownership";
-  const ids = docker(
-    "ps",
-    "-q",
-    "--no-trunc",
-    "--filter",
-    "label=com.docker.compose.project=" + project,
-    "--filter",
-    "label=com.docker.compose.service=postgres",
-  ).split("\n");
-  assert.equal(ids.length, 1);
-  const container = ids[0];
-  assert.match(container, hex);
-  const [v] = JSON.parse(docker("inspect", container));
-  assert.equal(v.Id, container);
-  assert.equal(v.Config.Labels["com.docker.compose.project"], project);
-  assert.equal(v.Image, docker("image", "inspect", "--format", "{{.Id}}", pgImage));
-  assert.deepEqual(Object.keys(v.NetworkSettings.Networks), [project + "_default"]);
-  const [net] = JSON.parse(docker("network", "inspect", project + "_default"));
-  assert.equal(net.Labels["com.docker.compose.project"], project);
-  assert.deepEqual(Object.keys(net.Containers), [container]);
-  const portMap = v.NetworkSettings.Ports;
-  assert.deepEqual(Object.keys(portMap), ["5432/tcp"]);
-  assert.equal(portMap["5432/tcp"].length, 1);
-  const { HostPort, HostIp } = portMap["5432/tcp"][0];
-  assert.equal(HostIp, "127.0.0.1");
-  assert.match(HostPort, /^[1-9]\d{0,4}$/);
-  const volumes = v.Mounts.filter((x) => x.Type === "volume");
-  assert.equal(volumes.length, 1);
-  assert.equal(volumes[0].Name, project + "_occ_postgres_data");
-  assert.equal(volumes[0].Destination, "/var/lib/postgresql");
-  const init = v.Mounts.find(
-    (x) => x.Destination === "/docker-entrypoint-initdb.d/00-occ-roles.sql",
+  assert.deepEqual(Object.keys(stock), names);
+  for (const n of names) assert.ok(source.includes(stock[n].toString()));
+  if (process.argv[2] === "inputs") {
+    console.log("Catalog: immutable input types and dependencies verified");
+    return;
+  }
+  assert.equal(process.argv[2], "measure");
+  const live = await startPod(
+    pg,
+    await readFile(join(migrationsDirectory, "init-local.sql")),
+    mark,
   );
-  assert.ok(init && !init.RW && init.Source === join(migrationsDirectory, "init-local.sql"));
-  const initSql = await readFile(init.Source, "utf8");
-  const migration = new URL("postgresql://127.0.0.1/postgres");
-  migration.port = HostPort;
-  migration.username = "occ_migrator";
-  migration.password = initSql.match(/CREATE ROLE occ_migrator\s+LOGIN PASSWORD '([^']+)'/)[1];
   const fixture = {
-    container,
-    port: Number(HostPort),
-    migrationUrl: migration.toString(),
+    ...live,
     databasePrefix: "openclaw_catalog",
     templateCache: stock.createHistoryTemplateCache(),
-    ...(await stock.historyAdministrator(container, HostIp, Number(HostPort))),
   };
+  async function restore(ctx, archive) {
+    assert.ok(Buffer.isBuffer(archive) && archive.subarray(0, 5).toString() === "PGDMP");
+    const db = await stock.historyDatabase(ctx, fixture, "restore", { schemas: false });
+    await fixture.restore(db.name, archive);
+    return db;
+  }
   const active = new Set(),
     done = new Map();
   let failed = false;
   try {
-    stage = "server-control";
+    mark("server-control");
     assert.equal(
       (await fixture.admin.query("SHOW server_version_num")).rows[0].server_version_num,
       "180006",
@@ -232,8 +251,6 @@ async function main() {
           x.rolcanlogin && !x.rolsuper && !x.rolcreatedb && !x.rolcreaterole && !x.rolbypassrls,
       ),
     );
-    for (const tool of ["pg_dump", "pg_restore"])
-      assert.match(docker("exec", container, tool, "--version"), /\(PostgreSQL\) 18\.6\b/);
     console.log(
       "Catalog: PostgreSQL=18.6 Drizzle=0.45.4 bootstrap=stock roles=verified loopback=verified",
     );
@@ -264,27 +281,27 @@ async function main() {
     for (const lineage of ["canonical", "provider"]) {
       const expected = lineage === "canonical" ? canonical : provider;
       await withDBs(async (t) => {
-        stage = "native-prefix-" + lineage;
+        mark("native-prefix-" + lineage);
         const db = await stock.historyDatabase(t, fixture, "native", { lineage, prefix: 163 });
         await ledger(db, expected.slice(0, 163));
         const prior = await digest(db);
         assert.equal(prior, control);
         receipt("0165 " + lineage + " count=163", prior);
-        stage = "native-completion-" + lineage;
+        mark("native-completion-" + lineage);
         await append(db, 163);
         const receipts = await ledger(db, expected);
         receipt("0166 native-" + lineage + " count=164", await digest(db));
-        stage = "restore-completion-" + lineage;
-        const archive = await stock.dumpHistoryArchive(fixture, db);
+        mark("restore-completion-" + lineage);
+        const archive = await fixture.dump(db.name);
         assert.equal(archive.subarray(0, 5).toString(), "PGDMP");
-        const restored = await stock.restoreHistoryArchive(t, fixture, archive);
+        const restored = await restore(t, archive);
         assert.deepEqual(await ledger(restored, expected), receipts);
         receipt("0166 restore-" + lineage + " count=164", await digest(restored));
       });
     }
     const prefixes = [163, 51, ...Array.from({ length: 100 }, (_, i) => 63 + i)];
     assert.equal(new Set(prefixes).size, 102);
-    const deadline = Number(env.CATALOG_START) * 1000 + 24.5 * 60000;
+    const deadline = Number(env.CATALOG_START) * 1000 + 22.75 * 60000;
     let prev;
     for (const prefix of prefixes) {
       if (failed || Date.now() > deadline) break;
@@ -293,7 +310,7 @@ async function main() {
       stage = "prefix-template";
       const tm = await stock.ensurePrefixTemplate(fixture, "canonical", prefix);
       // Dump the immutable idle template itself before advancing; no suffix is applied to it.
-      const archive = await stock.dumpHistoryArchive(fixture, { name: tm });
+      const archive = await fixture.dump(tm);
       assert.equal(archive.subarray(0, 5).toString(), "PGDMP");
       // Keep only the most recent earlier template (and the known control).
       if (prev && prev[0] !== 163) {
@@ -305,7 +322,7 @@ async function main() {
       prev = [prefix, tm];
       let step = "prefix-restore";
       const task = withDBs(async (t) => {
-        const restored = await stock.restoreHistoryArchive(t, fixture, archive);
+        const restored = await restore(t, archive);
         await ledger(restored, canonical.slice(0, prefix));
         step = "prefix-suffix";
         await append(restored, prefix);
@@ -330,7 +347,11 @@ async function main() {
     try {
       await stock.cleanupHistoryTemplates(fixture);
     } finally {
-      await fixture.admin.end();
+      try {
+        await fixture.admin.end();
+      } finally {
+        await fixture.stop();
+      }
     }
   }
 }
@@ -343,7 +364,7 @@ process.on("unhandledRejection", () => {
   console.log("Catalog: failed stage=" + stage);
   process.exit(1);
 });
-main().catch(() => {
+(process.argv[2] === "cleanup" ? cleanup(mark) : main()).catch(() => {
   console.log("Catalog: failed stage=" + stage);
   process.exitCode = 1;
 });
