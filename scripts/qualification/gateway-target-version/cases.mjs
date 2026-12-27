@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { assertionLocation, helperDiagnostics, lifecycle } from "./shipping-diagnostics.mjs";
 import { caseObjects, observedPredicates, workerWindow } from "./worker-evidence.mjs";
+import { observe, failureKind } from "./refusal-observer.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { join } from "node:path";
@@ -479,6 +480,8 @@ export async function runCase(which, mark) {
           .sort();
       const priorPolicies = policies();
       mark("shipping-refusals");
+      const finishTrace = observe(occ, t.prefix);
+      let trace;
       try {
         await verifyGatewayVersionRefusals({
           occ,
@@ -498,10 +501,10 @@ export async function runCase(which, mark) {
           platformNamespace: ns,
         });
       } catch (e) {
-        for (const marker of helperDiagnostics(e, helper))
-          console.log("Shipping refusals: " + marker);
+        console.log("Refusal diagnostic: failure-kind=" + failureKind(e));
         throw e;
       } finally {
+        trace = finishTrace();
         assert.equal(
           JSON.parse(t.k("get", "namespace", tenant.name, "-o", "json")).metadata.uid,
           tenant.uid,
@@ -518,6 +521,17 @@ export async function runCase(which, mark) {
           "Shipping refusals: worker restored; policy and inventories unchanged; measurement resources absent",
         );
       }
+      // A successful helper run must also have the specific observations;
+      // the negative CLI is expected to exit nonzero, not to succeed.
+      for (const label of [
+        "kubectl-worker-ready",
+        "occ-original-completion",
+        "kubectl-durable-readback",
+        "kubectl-policy-delete",
+        "kubectl-policy-wait",
+      ])
+        assert.equal(trace.get(label), "ok");
+      assert.match(trace.get("occ-isolation-refusal") ?? "", /^exit-[1-9][0-9]{0,2}$/);
       console.log(
         "Shipping refusals: competing request refused without disclosing active identity; original request completed; isolation remedy and durable non-creation verified",
       );

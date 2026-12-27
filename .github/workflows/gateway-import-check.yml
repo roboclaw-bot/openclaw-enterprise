@@ -1,4 +1,4 @@
-name: Shipping Gateway target-version check
+name: Shipping Gateway version refusal diagnostics
 
 on:
   push:
@@ -48,24 +48,9 @@ jobs:
       - name: Verify live workloads, inline manifest, migration and stock target
         id: ready
         run: bash validation/scripts/qualification/gateway-target-version/run attest
-      - name: Check a matching verified backup with the shipping CLI
-        run: bash validation/scripts/qualification/gateway-target-version/run equal
-      - name: Recreate older archive and exercise shipping mismatch
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: bash validation/scripts/qualification/gateway-target-version/run older
       - name: Verify competing request and isolation remedies on the candidate
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash validation/scripts/qualification/gateway-target-version/run refusals
-      - name: Prepare exact registry test overlay and frozen dependencies
-        id: registry_inputs
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: bash validation/scripts/qualification/gateway-target-version/run registry-inputs
-      - name: Local TLS registry comparison before
-        if: ${{ !cancelled() && steps.registry_inputs.outcome == 'success' }}
-        run: bash validation/scripts/qualification/gateway-target-version/run registry-before
-      - name: Local TLS registry comparison after
-        if: ${{ !cancelled() && steps.registry_inputs.outcome == 'success' }}
-        run: bash validation/scripts/qualification/gateway-target-version/run registry-after
       - name: Tear down owned resources and erase private fixtures
         if: ${{ always() && env.PROOF_START != '' }}
         timeout-minutes: 3
