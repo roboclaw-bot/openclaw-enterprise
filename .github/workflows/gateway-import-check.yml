@@ -1,4 +1,4 @@
-name: Gateway history and older archive qualification
+name: Gateway CLI refusal and OpenShell selector qualification
 
 on:
   push:
@@ -20,12 +20,14 @@ jobs:
       OCC_DEVELOPMENT_COMPUTE_DRIVER: kubernetes
       OCC_DEVELOPMENT_CONTAINER_ENGINE: docker
       OCC_DEVELOPMENT_SANDBOX_DRIVER: openshell
+      BEFORE: 6bb297a634908d807b8c26f6f6d2a091e439bc3b
+      AFTER: 394dd88e96f30a3d645bde9af2537573c2787d8b
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 1
+          fetch-depth: 4
           path: validation
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -88,147 +90,183 @@ jobs:
           grep -E '^(OpenClaw Enterprise development stack is ready|Deployment:|Sandbox Driver:)' "$RUNNER_TEMP/up.log"
           ./bin/occ dev check >"$RUNNER_TEMP/check.log" 2>&1
           echo 'occ dev check passed'
-      - name: Exercise indexed history projection in the isolated k3d pod
+      - name: Verify detached #9063 trees and overlay only the two candidate tests
+        id: inputs
         if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
-        working-directory: validation/scripts/qualification/gateway-history
         run: |
           set -euo pipefail
           umask 077
-          ./run 2>&1 | tee "$RUNNER_TEMP/history-phases"
-          grep -Fxq 'gateway-history: verified' "$RUNNER_TEMP/history-phases"
-      - name: Verify a 2026.12.6 producer archive with the 2026.12.14 target
-        if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
-        working-directory: validation
+          test "$(git -C validation rev-parse HEAD^2)" = "$AFTER"
+          test "$(git -C validation rev-parse "$AFTER^")" = "$BEFORE"
+          g=internal/occcli/agent_import_test.go
+          j=tests/integration/ci-runner-openshell-input-cases.ts
+          for tag in before after; do
+            if [[ $tag == before ]]; then rev=$BEFORE; tree=97b78e8aea522b9abf879edfdd8ce92827ea9b3f; else rev=$AFTER; tree=60cef5fa890c2e7f1ba056a17a05fadeae1f39c5; fi
+            dir="$RUNNER_TEMP/tree-$tag"
+            git -C validation worktree add --quiet --detach "$dir" "$rev"
+            test "$(git -C "$dir" rev-parse HEAD)" = "$rev"
+            test "$(git -C "$dir" rev-parse 'HEAD^{tree}')" = "$tree"
+            test "$(git -C "$dir" rev-parse HEAD:pnpm-lock.yaml)" = baa8b43f4e8c44d18b6cd7cc515744c9198e0933
+            test -z "$(git -C "$dir" status --porcelain)"
+            echo "Detached $tag $rev tree=$tree"
+          done
+          after="$RUNNER_TEMP/tree-after"; before="$RUNNER_TEMP/tree-before"
+          for f in "$g" "$j"; do cp -- "$after/$f" "$before/$f"; cmp -s -- "$after/$f" "$before/$f"; done
+          test "$(git -C "$before" hash-object "$g")" = a752dc272e07ec2ac4a8cb5c03c2c57ad8590721
+          test "$(git -C "$before" hash-object "$j")" = 23658b00abaa71be22a58a9e70492bdea48b07d8
+          test "$(git -C "$before" diff --name-only)" = "$j"
+          test "$(git -C "$before" ls-files --others --exclude-standard)" = "$g"
+          echo 'Baseline overlay verified: two exact candidate test blobs only'
+      - name: Go CLI refusal fixtures — before
+        if: ${{ !cancelled() && steps.cluster.outcome == 'success' && steps.inputs.outcome == 'success' }}
         run: |
-          # Invoke after the fork runner's published-image verification and occ dev up/check.
-          set -Eeuo pipefail
+          set -euo pipefail
           umask 077
-          exec 3>&2 2>/dev/null
-          stage=guards
-          mark() { stage=$1; printf 'Older archive: stage=%s\n' "$stage" >&3; }
-          refuse() { printf 'Older archive: guard failed stage=%s\n' "$stage" >&3; exit 1; }
-          trap 'rc=$?; printf "Older archive: failed-at=%s exit=%d\n" "$stage" "$rc" >&3; exit "$rc"' ERR
-          [[ $# == 0 && ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
-             ${GITHUB_REPOSITORY:-} == roboclaw-bot/openclaw-enterprise && ${GITHUB_ACTOR:-} == roboclaw-bot &&
-             ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/heads/validation/gateway-import-check &&
-             ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 ]] || refuse
-          readonly release=433db8334ceb6f1c23b4d0ababe67899fcb76112
-          readonly core=8ed97a8df5fed1fa52fe6684302fe71728d0d2fe
-          readonly controller=ghcr.io/openclaw/openclaw-enterprise-controller@sha256:c1128b5b703869352842d7204c80ce3363079706a512b6af5051a4a7459a907d
-          readonly image=ghcr.io/openclaw/openclaw-enterprise-runtime@sha256:cc86cb57551c4ab3a0c9ac18967950f716af84a6700a5f6a867f53c4b5d163b2
-          [[ ${RELEASE_SHA:-} == "$release" && ${OCC_KUBERNETES_RUNTIME_IMAGE:-} == "$image" &&
-             ${OCC_DEVELOPMENT_CONTROLLER_IMAGE:-} == "$controller" &&
-             ${OCC_DEVELOPMENT_CONTROL_PLANE:-} == kubernetes && ${OCC_DEVELOPMENT_COMPUTE_DRIVER:-} == kubernetes &&
-             ${OCC_DEVELOPMENT_SANDBOX_DRIVER:-} == openshell && ${OCC_DEVELOPMENT_CONTAINER_ENGINE:-} == docker &&
-             -z ${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${KUBECONFIG:-}${OCC_DEVELOPMENT_KUBERNETES_CLUSTER:-} ]] || refuse
-          state=${RUNNER_TEMP:?}/disposable-state
-          repo=${GITHUB_WORKSPACE:?}/release
-          [[ ${OCC_DEVELOPMENT_STATE_DIRECTORY:-} == "$state" && $(realpath -e "$state") == "$state" &&
-             $(git -C "$repo" rev-parse HEAD) == "$release" &&
-             $(jq -er .commit "$repo/deploy/runtime/openclaw-source.json") == "$core" ]] || refuse
-          for f in .openclaw-development state.json initial-admin-service-key.json kubeconfig; do
-            [[ -O $state/$f && -f $state/$f && ! -L $state/$f && $(stat -c '%a' "$state/$f") == 600 ]] || refuse
-          done
-          [[ $(<"$state/.openclaw-development") == openclaw-enterprise-development-v3 ]] || refuse
-          cluster=$(jq -er --arg dir "$repo" --arg key "$state/initial-admin-service-key.json" '
-            select(.version==3 and .deploymentMode=="k3d" and .computeDriver=="kubernetes" and
-              .sandboxDriver=="openshell" and .containerEngine=="docker" and (.dockerHost=="unix:///var/run/docker.sock" or .dockerHost=="unix:///run/docker.sock") and
-              .apiPort==3000 and .repository==$dir and .keyOwned and .keyPath==$key) |
-            .cluster | select(test("^occ-dev-[a-z0-9]{10}$"))' "$state/state.json") || refuse
-          engine() { docker --host unix:///var/run/docker.sock "$@"; }
-          [[ $(engine inspect -f '{{.State.Running}}:{{index .Config.Labels "k3d.cluster"}}' "k3d-$cluster-server-0") == "true:$cluster" ]] || refuse
-          engine inspect "k3d-$cluster-serverlb" | jq -e --arg c "$cluster" '
-            .[0] | .State.Running and .Config.Labels["k3d.cluster"]==$c and
-            (.NetworkSettings.Ports["30080/tcp"]==[{"HostIp":"127.0.0.1","HostPort":"3000"}])' >/dev/null || refuse
-          [[ $(engine image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}:{{index .Config.Labels "org.openclaw.image.revision"}}' "$image") == "$release:$core" ]] || refuse
-          # Only this temporary Installation receives its own generated bootstrap key. The
-          # child container receives neither the key nor any host service configuration.
-          env -i PATH="$PATH" HOME="$RUNNER_TEMP" OCC_URL=http://127.0.0.1:3000 \
-            OCC_SERVICE_KEY_FILE="$state/initial-admin-service-key.json" "$repo/bin/occ" installation get -o json 2>/dev/null |
-            jq -e '[.capabilities.openclaw,.capabilities.agentProvisioning] | all(.executionModes | index("dedicated")!=null)' >/dev/null || refuse
-
-          k=(kubectl --kubeconfig "$state/kubeconfig" --context "k3d-$cluster" --request-timeout=30s)
-          api=$("${k[@]}" config view --minify -o jsonpath='{.clusters[0].cluster.server}')
-          port=$(engine inspect "k3d-$cluster-serverlb" | jq -er '.[0].NetworkSettings.Ports["6443/tcp"] |
-            select(length==1 and .[0].HostIp=="127.0.0.1") | .[0].HostPort')
-          [[ $port =~ ^[0-9]+$ && $api == "https://127.0.0.1:$port" ]] || refuse
-          # occ dev up imports the selected platform under a cluster-local digest. Match
-          # its image config ID with the published digest before creating anything.
-          image_id=$(engine image inspect -f '{{.Id}}' "$image")
-          node="k3d-$cluster-server-0"
-          local_image=$(engine exec "$node" crictl images -o json | jq -er --arg id "$image_id" '
-            [.images[] | select(.id==$id) | .repoDigests[]? | select(test("@sha256:[0-9a-f]{64}$"))] | sort | first // empty') || refuse
-          [[ $local_image =~ ^[a-z0-9._:/-]+@sha256:[0-9a-f]{64}$ ]] || refuse
-          [[ $("${k[@]}" get node "$node" -o jsonpath='{.metadata.name}') == "$node" ]] || refuse
-
-          set -Eeuo pipefail
+          tag=before
+          cd "$RUNNER_TEMP/tree-$tag"
+          rc=0
+          TMPDIR="$RUNNER_TEMP" go test -count=1 -run '^TestGatewayImportExplainsDedicatedRefusals$' -v ./internal/occcli >"$RUNNER_TEMP/go-$tag.log" 2>&1 || rc=$?
+          python3 - "$tag" "$rc" "$RUNNER_TEMP/go-$tag.log" <<'GO_RESULT'
+          import sys,re
+          from pathlib import Path
+          side,rc,file=sys.argv[1:];log=Path(file).read_text(errors='replace')
+          rows=re.findall(r'^\s*--- (PASS|FAIL|SKIP): TestGatewayImportExplainsDedicatedRefusals/(settings|outage|unsupported|nonprinting)\s+\(',log,re.M)
+          expected={k:'PASS' for k in ('settings','outage','unsupported','nonprinting')}
+          if side=='before': expected['settings']='FAIL'
+          for status,case in rows: print('Go',side,case,status)
+          generic='got the Installation does not advertise Dedicated OpenClaw provisioning; check the Sandbox and Compute Drivers' in log
+          print('Go',side,'exit='+rc,'settingsGenericDriverMessage='+str(generic).lower())
+          if len(rows)!=4 or {k:v for v,k in rows}!=expected or int(rc)!=(1 if side=='before' else 0) or (side=='before' and not generic):
+              sys.exit('Go: required case/status/reason not observed')
+          GO_RESULT
+      - name: Go CLI refusal fixtures — after
+        if: ${{ !cancelled() && steps.cluster.outcome == 'success' && steps.inputs.outcome == 'success' }}
+        run: |
+          set -euo pipefail
           umask 077
-          d="$GITHUB_WORKSPACE/validation/scripts/qualification/gateway-older-archive"
-          mark disk
-          safe_free=$(df -PB1 /var/lib/docker | awk 'NR==2{print $4}')
-          size=$(engine image inspect -f '{{.Size}}' "$image")
-          need=$((2 * size + 4 * 1024 * 1024 * 1024))
-          echo "Older archive: free disk bytes=$safe_free; reserve bytes=$need" >&3
-          (( safe_free >= need )) || refuse
-          mark namespace
-          ns=$("${k[@]}" create -f - -o jsonpath='{.metadata.name}' <<'JSON'
-          {"apiVersion":"v1","kind":"Namespace","metadata":{"generateName":"gateway-older-","labels":{"pod-security.kubernetes.io/enforce":"restricted"}}}
-          JSON
-          )
-          [[ $ns =~ ^gateway-older-[a-z0-9]{5}$ ]] || refuse
-          cleanup_old_namespace() {
-            local rc=$?
-            trap - ERR EXIT
-            if "${k[@]}" delete namespace "$ns" --wait=true --timeout=90s >/dev/null; then
-              echo 'Older archive: namespace removed' >&3
-            else
-              echo 'Older archive: cleanup failed' >&3
-              if (( rc == 0 )); then rc=1; fi
-            fi
-            exit "$rc"
-          }
-          trap cleanup_old_namespace EXIT
-          trap 'exit 1' HUP INT TERM
-          in_ns() { "${k[@]}" --namespace "$ns" "$@"; }
-          mark network-policy
-          in_ns create -f - >/dev/null <<'JSON'
-          {"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"deny-network"},"spec":{"podSelector":{},"policyTypes":["Ingress","Egress"]}}
-          JSON
-          old=ghcr.io/openclaw/openclaw-enterprise-runtime@sha256:e714827960c28f1db775968baf23bfc235591cdb96644bc7823a1ef7ab74a273
-          target=ghcr.io/openclaw/openclaw-enterprise-runtime@sha256:aae3146cc19ef16dc153ab5e1a6ede8790ccd0c1460d55047023ae07c4ea6c12
-          mapfile -t images < <(awk '$1=="image:"{print $2}' "$d/resources.yaml")
-          [[ ${#images[@]} == 2 && ${images[0]} == "$old" && ${images[1]} == "$target" ]] || refuse
-          mark pull-producer
-          engine exec "$node" crictl pull "$old" >/dev/null
-          mark pull-target
-          engine exec "$node" crictl pull "$target" >/dev/null
-          mark configmap
-          in_ns create configmap gateway-older-archive --from-file="$d/fixture.mjs" >/dev/null
-          mark pod
-          in_ns create -f "$d/resources.yaml" >/dev/null
-          mark status
-          deadline=$((SECONDS + 615))
-          phase=
-          while (( SECONDS < deadline )); do
-            phase=$(in_ns get pod gateway-older-archive -o jsonpath='{.status.phase}')
-            [[ $phase == Succeeded || $phase == Failed ]] && break
-            sleep 3
-          done
-          if [[ $phase != Succeeded ]]; then
-            for c in producer target; do
-              in_ns logs gateway-older-archive -c "$c" 2>/dev/null | grep -Ex '^Older Gateway archive fixture failed at (environment|runtime-provenance|cli-entrypoint|source-baseline|source-baseline-result|source-settings|source-gateway|source-backup|source-verification|archive-handoff|target-verification)$' >&3 || true
-            done
-            echo 'Older archive: Pod did not succeed' >&3
-            exit 1
+          tag=after
+          cd "$RUNNER_TEMP/tree-$tag"
+          rc=0
+          TMPDIR="$RUNNER_TEMP" go test -count=1 -run '^TestGatewayImportExplainsDedicatedRefusals$' -v ./internal/occcli >"$RUNNER_TEMP/go-$tag.log" 2>&1 || rc=$?
+          python3 - "$tag" "$rc" "$RUNNER_TEMP/go-$tag.log" <<'GO_RESULT'
+          import sys,re
+          from pathlib import Path
+          side,rc,file=sys.argv[1:];log=Path(file).read_text(errors='replace')
+          rows=re.findall(r'^\s*--- (PASS|FAIL|SKIP): TestGatewayImportExplainsDedicatedRefusals/(settings|outage|unsupported|nonprinting)\s+\(',log,re.M)
+          expected={k:'PASS' for k in ('settings','outage','unsupported','nonprinting')}
+          if side=='before': expected['settings']='FAIL'
+          for status,case in rows: print('Go',side,case,status)
+          generic='got the Installation does not advertise Dedicated OpenClaw provisioning; check the Sandbox and Compute Drivers' in log
+          print('Go',side,'exit='+rc,'settingsGenericDriverMessage='+str(generic).lower())
+          if len(rows)!=4 or {k:v for v,k in rows}!=expected or int(rc)!=(1 if side=='before' else 0) or (side=='before' and not generic):
+              sys.exit('Go: required case/status/reason not observed')
+          GO_RESULT
+      - name: Prepare repository-pinned pnpm for the selector only
+        id: pm
+        if: ${{ !cancelled() && steps.cluster.outcome == 'success' && steps.inputs.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$RUNNER_TEMP/selector-tools"
+          mkdir -m 700 "$dir" "$dir/bin"
+          pin=$(node -p "require(process.argv[1]).packageManager" "$RUNNER_TEMP/tree-after/package.json")
+          test "$pin" = "$(node -p "require(process.argv[1]).packageManager" "$RUNNER_TEMP/tree-before/package.json")"
+          [[ $pin =~ ^pnpm@([0-9]+\.[0-9]+\.[0-9]+)\+sha512\.([0-9a-f]{128})$ ]]
+          ver=${BASH_REMATCH[1]}; hash=${BASH_REMATCH[2]}
+          test "$ver" = 11.15.1
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --retry 2 --max-time 65 "https://registry.npmjs.org/pnpm/-/pnpm-$ver.tgz" -o "$dir/pnpm.tgz" 2>"$dir/pull.err" || { echo 'JS dependency setup: pinned pnpm download failed'; exit 1; }
+          echo "$hash  $dir/pnpm.tgz" | sha512sum -c --status || { echo 'JS dependency setup: pnpm pin mismatch'; exit 1; }
+          tar -xzf "$dir/pnpm.tgz" -C "$dir"
+          rel=$(node -p 'require(process.argv[1]).bin.pnpm' "$dir/package/package.json")
+          [[ $rel == bin/pnpm.* || $rel == ./bin/pnpm.* ]]
+          ln -s "$dir/package/$rel" "$dir/bin/pnpm"
+          test "$("$dir/bin/pnpm" --version)" = "$ver"
+          echo "$dir/bin" >> "$GITHUB_PATH"
+          echo "JS dependency setup: verified pnpm $ver"
+      - name: OpenShell browser destination and Gateway selector — before
+        if: ${{ !cancelled() && steps.cluster.outcome == 'success' && steps.inputs.outcome == 'success' && steps.pm.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          tag=before
+          cd "$RUNNER_TEMP/tree-$tag"
+          test "$(node -v)" = v24.22.1 && test "$(pnpm --version)" = 11.15.1
+          dep=0
+          CI=true timeout 300s pnpm install --frozen-lockfile --store-dir "$RUNNER_TEMP/selector-pnpm-store" --reporter=append-only >"$RUNNER_TEMP/install-$tag.log" 2>&1 || dep=$?
+          if [[ $dep != 0 ]]; then
+            python3 - "$tag" "$dep" "$RUNNER_TEMP/install-$tag.log" <<'DEP_RESULT'
+          import re,sys
+          from pathlib import Path
+          s=Path(sys.argv[3]).read_text(errors='replace')
+          code=re.search(r'\b(ERR_PNPM_[A-Z_]{2,55}|ERR_MODULE_NOT_FOUND|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ENOSPC)\b',s)
+          print('JS',sys.argv[1],'dependency install failed; exit='+sys.argv[2], 'category='+(code[1] if code else 'unreported'))
+          DEP_RESULT
+            exit "$dep"
           fi
-          mark container-status
-          in_ns get pod gateway-older-archive -o json | jq -e '.status.phase=="Succeeded" and .status.initContainerStatuses[0].state.terminated.exitCode==0 and .status.containerStatuses[0].state.terminated.exitCode==0' >/dev/null
-          mark receipt
-          in_ns logs gateway-older-archive -c target | jq -es '
-            select(length==1) | .[0] |
-            select(.archiveVerified==true and .versionRelation=="older" and .sourcePackageVersion=="2026.12.6" and .archiveVersion==.sourcePackageVersion and .targetPackageVersion=="2026.12.14" and (.archiveSha256|test("^[a-f0-9]{64}$")) and .productVersionRefusal=="untested" and .imported==false) |
-            {sourcePackageVersion,archiveVersion,targetPackageVersion,archiveVerified,versionRelation,productVersionRefusal,imported}
-          ' >&3
+          test -d node_modules && test -d apps/controller/node_modules
+          echo "JS $tag frozen workspace graph installed"
+          rc=0
+          timeout 210s node --test --test-name-pattern='^OpenShell browser runner retains the destination for refusal before Local Setup$' --test-reporter=tap tests/integration/ci-runner.test.ts >"$RUNNER_TEMP/selector-$tag.tap" 2>&1 || rc=$?
+          python3 - "$tag" "$rc" "$RUNNER_TEMP/selector-$tag.tap" <<'JS_RESULT'
+          import re,sys
+          from pathlib import Path
+          side,rc,file=sys.argv[1:];tap=Path(file).read_text(errors='replace')
+          rows=re.findall(r'^\s*(not ok|ok)\s+\d+\s+-\s+(custom|public|unset|gateway)(?:\s+#\s*(SKIP|TODO)[^\n]*)?\s*$',tap,re.M)
+          exp={k:'ok' for k in ('custom','public','unset','gateway')}
+          if side=='before':exp['gateway']='not ok'
+          for state,case,skip in rows:print('JS',side,case,skip or ('PASS' if state=='ok' else 'FAIL'))
+          zero=bool(re.search(r'(?<![\w-])selected-zero(?![\w-])|selected file produced no test cases',tap))
+          print('JS',side,'exit='+rc,'selectedZero='+str(zero).lower())
+          if not rows or not all(k in {b for _,b,_ in rows} for k in exp):
+              for label in ('ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND','ERR_UNKNOWN_FILE_EXTENSION','ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING','ENOSPC'):
+                  if label in tap:print('JS graph diagnostic:',label)
+          skipped=re.search(r'^# skipped (\d+)\s*$',tap,re.M)
+          if skipped:print('JS',side,'reported skips='+skipped[1])
+          if len(rows)!=4 or any(h for _,_,h in rows) or {k:v for v,k,_ in rows}!=exp or int(rc)!=(1 if side=='before' else 0) or (side=='before' and not zero) or not skipped or skipped[1]!='0':
+              sys.exit('JS: required selector statuses or reason not observed')
+          JS_RESULT
+      - name: OpenShell browser destination and Gateway selector — after
+        if: ${{ !cancelled() && steps.cluster.outcome == 'success' && steps.inputs.outcome == 'success' && steps.pm.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          tag=after
+          cd "$RUNNER_TEMP/tree-$tag"
+          test "$(node -v)" = v24.22.1 && test "$(pnpm --version)" = 11.15.1
+          dep=0
+          CI=true timeout 300s pnpm install --frozen-lockfile --store-dir "$RUNNER_TEMP/selector-pnpm-store" --reporter=append-only >"$RUNNER_TEMP/install-$tag.log" 2>&1 || dep=$?
+          if [[ $dep != 0 ]]; then
+            python3 - "$tag" "$dep" "$RUNNER_TEMP/install-$tag.log" <<'DEP_RESULT'
+          import re,sys
+          from pathlib import Path
+          s=Path(sys.argv[3]).read_text(errors='replace')
+          code=re.search(r'\b(ERR_PNPM_[A-Z_]{2,55}|ERR_MODULE_NOT_FOUND|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ENOSPC)\b',s)
+          print('JS',sys.argv[1],'dependency install failed; exit='+sys.argv[2], 'category='+(code[1] if code else 'unreported'))
+          DEP_RESULT
+            exit "$dep"
+          fi
+          test -d node_modules && test -d apps/controller/node_modules
+          echo "JS $tag frozen workspace graph installed"
+          rc=0
+          timeout 210s node --test --test-name-pattern='^OpenShell browser runner retains the destination for refusal before Local Setup$' --test-reporter=tap tests/integration/ci-runner.test.ts >"$RUNNER_TEMP/selector-$tag.tap" 2>&1 || rc=$?
+          python3 - "$tag" "$rc" "$RUNNER_TEMP/selector-$tag.tap" <<'JS_RESULT'
+          import re,sys
+          from pathlib import Path
+          side,rc,file=sys.argv[1:];tap=Path(file).read_text(errors='replace')
+          rows=re.findall(r'^\s*(not ok|ok)\s+\d+\s+-\s+(custom|public|unset|gateway)(?:\s+#\s*(SKIP|TODO)[^\n]*)?\s*$',tap,re.M)
+          exp={k:'ok' for k in ('custom','public','unset','gateway')}
+          if side=='before':exp['gateway']='not ok'
+          for state,case,skip in rows:print('JS',side,case,skip or ('PASS' if state=='ok' else 'FAIL'))
+          zero=bool(re.search(r'(?<![\w-])selected-zero(?![\w-])|selected file produced no test cases',tap))
+          print('JS',side,'exit='+rc,'selectedZero='+str(zero).lower())
+          if not rows or not all(k in {b for _,b,_ in rows} for k in exp):
+              for label in ('ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND','ERR_UNKNOWN_FILE_EXTENSION','ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING','ENOSPC'):
+                  if label in tap:print('JS graph diagnostic:',label)
+          skipped=re.search(r'^# skipped (\d+)\s*$',tap,re.M)
+          if skipped:print('JS',side,'reported skips='+skipped[1])
+          if len(rows)!=4 or any(h for _,_,h in rows) or {k:v for v,k,_ in rows}!=exp or int(rc)!=(1 if side=='before' else 0) or (side=='before' and not zero) or not skipped or skipped[1]!='0':
+              sys.exit('JS: required selector statuses or reason not observed')
+          JS_RESULT
       - name: Stop this stack
         id: teardown
         if: always() && env.OCC_DEVELOPMENT_STATE_DIRECTORY != ''
