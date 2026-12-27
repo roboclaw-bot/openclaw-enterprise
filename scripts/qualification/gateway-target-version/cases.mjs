@@ -1,4 +1,3 @@
-import { resolutionControl } from "./module-control.mjs";
 import assert from "node:assert/strict";
 import { assertionLocation, helperDiagnostics, lifecycle } from "./shipping-diagnostics.mjs";
 import { caseObjects, observedPredicates, workerWindow } from "./worker-evidence.mjs";
@@ -483,11 +482,8 @@ export async function runCase(which, mark) {
       mark("shipping-refusals");
       const attestedWorkers = json(join(root, "binding.json")).workers;
       assert.equal(attestedWorkers.length, 1);
-      const moduleControl = resolutionControl(t, attestedWorkers[0], worker);
-      const finishTrace = observe(occ, t.prefix, (marker) => {
-        console.log("Refusal diagnostic: " + marker);
-        moduleControl.observe(marker);
-      });
+      assert.equal(saved.metadata.uid, attestedWorkers[0].deploymentUid);
+      const finishTrace = observe(occ, t.prefix);
       let trace;
       try {
         await verifyGatewayVersionRefusals({
@@ -512,7 +508,6 @@ export async function runCase(which, mark) {
         throw e;
       } finally {
         trace = finishTrace();
-        moduleControl.report();
         assert.equal(
           JSON.parse(t.k("get", "namespace", tenant.name, "-o", "json")).metadata.uid,
           tenant.uid,
@@ -534,6 +529,7 @@ export async function runCase(which, mark) {
       for (const label of [
         "kubectl-worker-ready",
         "occ-original-completion",
+        "kubectl-placement-namespace",
         "kubectl-durable-readback",
         "kubectl-policy-delete",
         "kubectl-policy-wait",
@@ -541,7 +537,7 @@ export async function runCase(which, mark) {
         assert.equal(trace.get(label), "ok");
       assert.match(trace.get("occ-isolation-refusal") ?? "", /^exit-[1-9][0-9]{0,2}$/);
       console.log(
-        "Shipping refusals: competing request refused without disclosing active identity; original request completed; isolation remedy and durable non-creation verified",
+        "Shipping refusals: competing request refused without disclosing active identity; original request completed; stored placement bound to this cluster and tenant; isolation remedy and durable non-creation verified",
       );
       return;
     }

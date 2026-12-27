@@ -59,45 +59,38 @@ function inputs() {
     assert.equal(git(dir, "rev-parse", "HEAD^{tree}"), tree);
     cleanImageSource(dir);
   }
-  assert.equal(git(src, "rev-parse", "HEAD^"), "b4bdfc4e142d2e650505988dc6e7c13657746fd8");
-  assert.equal(
-    git(src, "diff", "--name-only", "HEAD^", "HEAD"),
-    "tests/helpers/gateway-import-version.ts",
-  );
-  assert.equal(git(src, "rev-parse", "HEAD^1^"), "a083e2e3cbf7b300836c547e224871902bd30438");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1^1"), "169d6af58a90b80eb23f62b03dbdacac6699d905");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1^1^"), "8d4508c4f6e0070db3e3755907009df54e537d4f");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1^1^1^1"), "002ce9c5c047b2162553dc1421469d49095c2b54");
-  assert.equal(
-    git(src, "rev-parse", "HEAD^1^1^1^1^1^1"),
+  const parents = [
+    "c60b3f9eee4025eedf506d0ae1fd0d01e091152f",
+    "b2c55992daa92d9791942fb89aeefaec7ca7d704",
+    "dc491fb34802ded10d1af8b59ecbd73c3af76b3c",
+    "1031dab014d81ec78bd03015267956f68a7984eb",
+    "d99f6c1327d6f0f69ff1e94d6180d64d7e30a276",
+    "6dffd6490cf30b8a27c1ffc2adce4631026dcc12",
+    "eea0d82962ec6c51c0974369538a6edc81d733e1",
+    "b4bdfc4e142d2e650505988dc6e7c13657746fd8",
+    "a083e2e3cbf7b300836c547e224871902bd30438",
+    "169d6af58a90b80eb23f62b03dbdacac6699d905",
+    "8d4508c4f6e0070db3e3755907009df54e537d4f",
+    "002ce9c5c047b2162553dc1421469d49095c2b54",
     "cc682270357b34fa1374b0417ba3c86fcdaa990f",
-  );
-  assert.equal(
-    git(src, "rev-parse", "HEAD^1^1^1^1^1^1^1"),
     "9fc973d7de46cd0adf8c01cd3366ee5e69ac580c",
-  );
-  assert.equal(
-    git(src, "rev-parse", "HEAD^1^1^1^1^1^1^1^1"),
     "605eecef23f0bc878805a1beadb522f21e2e65b7",
-  );
-  assert.equal(
-    git(src, "rev-parse", "HEAD^1^1^1^1^1^1^1^1^1"),
     "ddd32df8452c3747059ebc31fbe03d06de24ced7",
-  );
-  assert.equal(
-    git(src, "rev-parse", "HEAD^1^1^1^1^1^1^1^1^1^1"),
     "7c0c1e79b3b6ba40f2e0f92f1352f0608cc91585",
-  );
+    "a09d1a85386e8373e11a93bb016aad3713b892fc",
+  ];
+  for (const [i, parent] of parents.entries())
+    assert.equal(git(src, "rev-parse", "HEAD~" + (i + 1)), parent);
   assert.equal(
-    git(src, "rev-parse", "HEAD^1^1^1^1^1^1^1^1^1^2"),
+    git(src, "rev-parse", "ddd32df8452c3747059ebc31fbe03d06de24ced7^2"),
     "364126c3dab8bb2e9c6ee19877822ae1df2e0722",
   );
   assert.equal(
-    git(src, "rev-parse", "HEAD^1^1^1^1^1^1^1^1^1^1^1"),
-    "a09d1a85386e8373e11a93bb016aad3713b892fc",
+    git(src, "diff", "--name-only", "HEAD^", "HEAD"),
+    "migrations/meta/_canonical-history.json",
   );
   for (const [path, blob] of Object.entries({
-    "apps/controller/src/worker.ts": "4c75cfc42f9902c79a36085f4a803943abdc34e8",
+    "apps/controller/src/worker.ts": "629b21aaa8e3deaefa2358ffadeea34260dad779",
     "apps/controller/src/drivers/compute/ownership-failure.ts":
       "f3c02f25c1c990d9ffeea79cdde3884352a8b16c",
     "apps/controller/src/drivers/compute/kubernetes/gateway-version.ts":
@@ -109,17 +102,25 @@ function inputs() {
     "internal/occdev/registry_k3d.go": "de174620c5cca4f672742c36108448d1b69f6322",
     "tests/helpers/gateway-import-version.ts": env.HELPER_BLOB,
     "deploy/helm/openclaw-enterprise": env.CHART_TREE,
-    "packages/occ/src/state/postgres-work-queue.ts": "5b94b8c8212d136df76752c6a389388060f10101",
+    "packages/occ/src/state/postgres-work-queue.ts": "dfc23efb6522ef2bc07fbc788b64446c275e44d0",
     "tests/integration/postgres-migration-compatibility.test.mjs":
-      "cbd1399c48c33646fd52d4e38dfbeeeb4da0f46d",
-    migrations: "c1f7d47476f50fdfcaca6fbb3db159aa3910a35f",
-    "migrations/meta/_canonical-history.json": "b9197b7e1634579a25aecca4a2224043b060719d",
-    "scripts/migration-history.mjs": "a8c3f347f47c143d50120848c79ff5bdc00f7a8c",
+      "051ce546acddda45587a94835b04ed379498ad10",
+    migrations: "16607c2be7d13e77e459a2f0909454313e08fe19",
+    "migrations/meta/_canonical-history.json": "f9de9a44ed24191b83f045c2e0c81b68de297681",
+    "scripts/migration-history.mjs": "3a1032f293523ccbd070964097d0d2c6c64a8864",
     "migrations/0166_gateway_version_checks.sql": "15366291522c614773a3ec79a87a6482beda72f3",
-    "migrations/meta/_journal.json": "2ab1180240968fef1a1f36282b62998b7898d3b5",
+    "migrations/meta/_journal.json": "59acb10a027ea0799a88d21ac1bdecaac8fd29ac",
     "tests/conformance/kubernetes-client.test.ts": "2ab0522208d67402edf6dc6ccaf347ca8b7c8d12",
     "tests/integration/dev-up-openshell-k3d-real.test.mjs":
       "c5ebde88a814999078028050011dc8a0e63b0d17",
+    "migrations/0167_gateway_version_placements.sql": "134a91746c31007c3aae206e2d78f1fb3f548d87",
+    "tests/integration/postgres-agent-provisioning.test.ts":
+      "40b2170b719ade225db140d1ab84a234ec1bfa74",
+    "tests/integration/postgres-agent-provisioning-dependency-cases.ts":
+      "13d223c9443e230ee8dbeced895d8451caf7958d",
+    "apps/controller/src/drivers/compute/kubernetes/index.ts":
+      "b50fc6db861ef39d0e801a92e3da2eb5c12a8768",
+    "packages/occ/src/state/postgres-state.ts": "0e4744a769418e7c6f1cf2116604a2fa5e3f54bf",
   })) {
     assert.match(blob, /^[0-9a-f]{40}$/);
     assert.equal(git(src, "rev-parse", "HEAD:" + path), blob);
@@ -134,7 +135,7 @@ function inputs() {
   );
   assert.equal(
     json(join(src, "migrations/meta/_journal.json")).entries.at(-1).tag,
-    "0166_gateway_version_checks",
+    "0167_gateway_version_placements",
   );
   mark("tools");
   quiet("bash", ["scripts/ci/setup-tools.sh", "k3d"], { cwd: src });
@@ -331,7 +332,7 @@ function attest() {
       }
     }
   }
-  mark("migration-0166");
+  mark("migration-0167");
   const ns = s.platformNamespace;
   const job = JSON.parse(
     k("-n", ns, "get", "job", "openclaw-enterprise-initialization", "-o", "json"),

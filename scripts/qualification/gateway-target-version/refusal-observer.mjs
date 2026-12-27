@@ -8,7 +8,8 @@ export function classify(bin, argv, occ, prefix, restoredCheck, policy) {
     return policy ? "occ-isolation-refusal" : "occ-original-completion";
   if (bin !== "kubectl" || !prefix.every((x, i) => x === argv[i])) return;
   const a = argv.slice(prefix.length);
-  if (a[0] === "get" && a[1] === "namespace") return "kubectl-tenant";
+  if (a[0] === "get" && a[1] === "namespace")
+    return a[2] === "kube-system" ? "kubectl-placement-namespace" : "kubectl-tenant";
   if (a[0] === "get" && a[1] === "-n" && a[3]?.startsWith("deployment/"))
     return "kubectl-worker-readback";
   if (a[0] === "patch" && a[1] === "-n" && a[3]?.startsWith("deployment/"))
