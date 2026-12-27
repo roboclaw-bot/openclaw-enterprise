@@ -2340,6 +2340,7 @@
     "preAgentSystemPrompt": "ea487c76f01190bb5fdf7ad640643ade679a52e92fe5e29b8715674b917ee3aa",
     "preRepositoryMetadataReads": "0918fc6f3869dff37aa1bf0b3616887110cb77d9d473af7be6426d68ef0d3f28",
     "preGatewayVersionChecks": "4a35399b6925a03d331bafa961b395976dd3d764ddde169cd800a8b6164a04d4",
+    "preGatewayVersionPlacements": "95d0ec0384b7c752fb2819608125f453453cd2a98758044bb3b114214c5cfe3f",
     "completed": "95d0ec0384b7c752fb2819608125f453453cd2a98758044bb3b114214c5cfe3f"
   },
   "ledgerCatalogs": {
