@@ -1,4 +1,4 @@
-name: Isolated Gateway indexed history qualification
+name: Gateway review repairs on disposable OpenShell
 
 on:
   push:
@@ -20,12 +20,18 @@ jobs:
       OCC_DEVELOPMENT_COMPUTE_DRIVER: kubernetes
       OCC_DEVELOPMENT_CONTAINER_ENGINE: docker
       OCC_DEVELOPMENT_SANDBOX_DRIVER: openshell
+      BEFORE3: 4534ced35d11ce175506b1cd1b1600e19f0741e5
+      AFTER3: f1c909903aff82957016feaef1fcd562eca0d60e
+      BEFORE4: 0708a311d1ea7ac0593c0e62038c72867faea7e7
+      AFTER4: a7dd856fa61816702c64ab0d8b7ecb9e01d63ca0
+      BEFORE5: d915663b853157e118ad645b8bdcf0830a1af832
+      AFTER5: a3a8979de0ea1c6eff2a9ae815d7e468ef99d643
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 1
+          fetch-depth: 16
           path: validation
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -39,16 +45,106 @@ jobs:
           package-manager-cache: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version-file: release/go.mod
+          go-version-file: validation/go.mod
           cache: false
-      - name: Prepare the pinned release CLI and k3d tools
+      - name: Prepare the release CLI and stack tools
+        id: release_inputs
         run: |
           set -euo pipefail
-          test "$(git -C validation rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git -C release rev-parse HEAD)" = "$RELEASE_SHA"
           (cd release && go build -trimpath -o bin/occ ./cmd/occ && bash scripts/ci/setup-tools.sh k3d)
           echo "OCC_DEVELOPMENT_STATE_DIRECTORY=$RUNNER_TEMP/disposable-state" >> "$GITHUB_ENV"
+      - name: Build six exact CLI revisions and overlay only pinned test inputs
+        id: prepare
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git -C validation rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C validation rev-parse HEAD^2)" = "$AFTER5"
+          test "$(git -C validation rev-parse "$AFTER3^")" = "$BEFORE3"
+          test "$(git -C validation rev-parse "$AFTER4^1")" = 871134fb4eb44f16c918aebca3216d2772531f63
+          test "$(git -C validation rev-parse "$AFTER4^2")" = "$AFTER3"
+          test "$(git -C validation rev-parse "$AFTER5^1")" = ec3f2b94c7da1a42ca5fff7d48025cfcbcf4ada0
+          test "$(git -C validation rev-parse "$AFTER5^2")" = "$AFTER4"
+          for n in 3 4 5; do
+            for side in before after; do
+              tag="$side$n"; var="${side^^}$n"; rev="${!var}"; dir="$RUNNER_TEMP/tree-$tag"
+              git -C validation worktree add --quiet --detach "$dir" "$rev"
+              test "$(git -C "$dir" rev-parse HEAD)" = "$rev"
+              case "$tag" in
+                before3) wanted=858e4ac58669197c5571ec0aef9a4fec878114b2 ;;
+                after3) wanted=9be6943ac271acc35af810f077993a85a69b85ac ;;
+                before4) wanted=0933188ada75f1cf6d012aad801a269a9f55ddb8 ;;
+                after4) wanted=191ecb7c74d4c10b24002a47de240193207912e7 ;;
+                before5) wanted=b1f50bf09b5e261bad88ed7f5ddff5956b50c6b5 ;;
+                after5) wanted=54f12c9f16cd897bb1488515578e1c99671f296d ;;
+              esac
+              test "$(git -C "$dir" rev-parse 'HEAD^{tree}')" = "$wanted"
+              test -z "$(git -C "$dir" status --porcelain)"
+              (cd "$dir" && go build -trimpath -o "$RUNNER_TEMP/$tag-occ" ./cmd/occ)
+              echo "Built $tag $rev tree=$wanted"
+            done
+          done
+          g=internal/occcli/agent_import_test.go
+          for n in 3 4; do
+            new="$RUNNER_TEMP/tree-after$n"; old="$RUNNER_TEMP/tree-before$n"
+            if [[ $n == 3 ]]; then blob=3e07037d49ca695e782c9c35892776934837ba9e; else blob=4590fd639d61221f146ff5568c4ed95b0075be3c; fi
+            test "$(git -C "$new" rev-parse HEAD:$g)" = "$blob"
+            cp -- "$new/$g" "$old/$g"
+            test "$(git -C "$old" hash-object "$g")" = "$blob"
+            git -C "$old" diff --quiet -- . ":!$g"
+            test -z "$(git -C "$old" ls-files --others --exclude-standard)"
+          done
+          test "$(git -C "$RUNNER_TEMP/tree-after5" rev-parse HEAD:tests/helpers/gateway-import-source.mjs)" = f683fbb11c2a3c67272f3fd7c9fb1887f30bf4e0
+          echo 'Verified exact release inputs and candidate test overlays'
+      - name: Go preflight — before3
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/tree-before3"
+          rc=0
+          TMPDIR="$RUNNER_TEMP" go test -json -count=1 -run '^TestGatewayImportCheckPreflight$' ./internal/occcli >"$RUNNER_TEMP/before3-preflight.jsonl" 2>&1 || rc=$?
+          python3 "$GITHUB_WORKSPACE/validation/scripts/qualification/gateway-review-go.py" before3 preflight "$rc" "$RUNNER_TEMP/before3-preflight.jsonl"
+      - name: Go preflight — after3
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/tree-after3"
+          rc=0
+          TMPDIR="$RUNNER_TEMP" go test -json -count=1 -run '^TestGatewayImportCheckPreflight$' ./internal/occcli >"$RUNNER_TEMP/after3-preflight.jsonl" 2>&1 || rc=$?
+          python3 "$GITHUB_WORKSPACE/validation/scripts/qualification/gateway-review-go.py" after3 preflight "$rc" "$RUNNER_TEMP/after3-preflight.jsonl"
+      - name: Go models — before4
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/tree-before4"
+          rc=0
+          TMPDIR="$RUNNER_TEMP" go test -json -count=1 -run '^TestGatewaySettingsModelReferences$' ./internal/occcli >"$RUNNER_TEMP/before4-models.jsonl" 2>&1 || rc=$?
+          python3 "$GITHUB_WORKSPACE/validation/scripts/qualification/gateway-review-go.py" before4 models "$rc" "$RUNNER_TEMP/before4-models.jsonl"
+      - name: Go models — after4
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/tree-after4"
+          rc=0
+          TMPDIR="$RUNNER_TEMP" go test -json -count=1 -run '^TestGatewaySettingsModelReferences$' ./internal/occcli >"$RUNNER_TEMP/after4-models.jsonl" 2>&1 || rc=$?
+          python3 "$GITHUB_WORKSPACE/validation/scripts/qualification/gateway-review-go.py" after4 models "$rc" "$RUNNER_TEMP/after4-models.jsonl"
+      - name: Go compat — after3
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/tree-after3"
+          rc=0
+          TMPDIR="$RUNNER_TEMP" go test -json -count=1 -run '^(TestDevCommandStandaloneCLI|TestDevelopmentRepository|TestInstallationUpgradeCLIIntegratesProfileAndCanonicalOwner)$' ./internal/occcli >"$RUNNER_TEMP/after3-compat.jsonl" 2>&1 || rc=$?
+          python3 "$GITHUB_WORKSPACE/validation/scripts/qualification/gateway-review-go.py" after3 compat "$rc" "$RUNNER_TEMP/after3-compat.jsonl"
       - name: Verify published controller and runtime
+        id: images
+        if: ${{ !cancelled() && steps.release_inputs.outcome == 'success' }}
         run: |
           set -euo pipefail
           for image in "$OCC_DEVELOPMENT_CONTROLLER_IMAGE" "$OCC_KUBERNETES_RUNTIME_IMAGE"; do
@@ -62,6 +158,7 @@ jobs:
           df -h .
       - name: Start disposable loopback k3d
         id: cluster
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
         working-directory: release
         run: |
           set -euo pipefail
@@ -88,14 +185,105 @@ jobs:
           grep -E '^(OpenClaw Enterprise development stack is ready|Deployment:|Sandbox Driver:)' "$RUNNER_TEMP/up.log"
           ./bin/occ dev check >"$RUNNER_TEMP/check.log" 2>&1
           echo 'occ dev check passed'
-      - name: Exercise indexed history projection in the isolated k3d pod
-        if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
-        working-directory: validation/scripts/qualification/gateway-history
+      - name: Verify target and extract immutable reviewed helpers
+        id: fixture
+        if: ${{ !cancelled() && steps.cluster.outcome == 'success' && steps.prepare.outcome == 'success' }}
         run: |
           set -euo pipefail
           umask 077
-          ./run 2>&1 | tee "$RUNNER_TEMP/history-phases"
-          grep -Fxq 'gateway-history: verified' "$RUNNER_TEMP/history-phases"
+          root="$RUNNER_TEMP/private-comparison"; mkdir -m 700 "$root" "$root/home" "$root/bin"
+          runtime=$(docker create --network none "$OCC_KUBERNETES_RUNTIME_IMAGE" node --version)
+          trap 'docker rm -v "$runtime" >/dev/null' EXIT
+          docker cp "$runtime:/app/node_modules/openclaw" "$root/openclaw-package"
+          ln -s "$root/openclaw-package/openclaw.mjs" "$root/bin/openclaw"
+          python3 - "$RUNNER_TEMP" <<'MODULES'
+          import hashlib,sys
+          from pathlib import Path
+          tmp=Path(sys.argv[1])
+          def fixture(tag,name,want):
+              code=(tmp/('tree-'+tag)/'tests/integration/dev-up-openshell-k3d-real.test.mjs').read_text()
+              a=code.index('async function '+name+'('); b=code.index('\n}\n',a)+2; fn=code[a:b]
+              assert hashlib.sha256(fn.encode()).hexdigest()==want
+              return fn
+          observer=fixture('after4','observeGatewayDraft','560aa0818f39cbf94306622d17de56632ff4890a852ecdd52b113e73df626232')
+          prefix='import assert from "node:assert/strict";\nimport {once} from "node:events";\nimport {createServer as realServer,request as httpRequest} from "node:http";\nlet posts=0,status=0;export const resetStats=()=>{posts=0;status=0};export const getStats=()=>({posts,status});const createServer=(fn)=>realServer((req,res)=>{if(req.method==="POST"&&req.url==="/namespaces/"+process.env.OCC_NAMESPACE+"/agents/validate"){posts++;res.once("finish",()=>{status=res.statusCode})}fn(req,res)});\n'
+          (tmp/'review-observer.mjs').write_text(prefix+'export '+observer)
+          work=fixture('after5','verifyGatewayWorkspace','adfca7174c6350d32b46dd5a96481c327f3f0a590087f8bcc3448377bbe7be84')
+          bindings='import assert from "node:assert/strict";\nimport {createHash,randomUUID} from "node:crypto";\nimport {mkdtemp,mkdir,writeFile} from "node:fs/promises";\nimport {join} from "node:path";\nexport function bind({occ,execute}){\n'
+          (tmp/'review-workspace.mjs').write_text(bindings+work+'\nreturn verifyGatewayWorkspace;\n}\n')
+          MODULES
+          state="$OCC_DEVELOPMENT_STATE_DIRECTORY"
+          [[ $state == "$RUNNER_TEMP/disposable-state" && $(realpath -e "$state") == "$state" ]]
+          key="$state/initial-admin-service-key.json"
+          [[ -O $key && -f $key && ! -L $key && $(stat -c '%a' "$key") == 600 ]]
+          cluster=$(jq -er --arg repo "$GITHUB_WORKSPACE/release" --arg key "$key" 'select(.version==3 and .deploymentMode=="k3d" and .sandboxDriver=="openshell" and .computeDriver=="kubernetes" and .containerEngine=="docker" and .repository==$repo and .apiPort==3000 and .keyOwned and .keyPath==$key) | .cluster | select(test("^occ-dev-[a-z0-9]{10}$"))' "$state/state.json")
+          docker inspect "k3d-$cluster-serverlb" | jq -e --arg c "$cluster" '.[0] | .State.Running and .Config.Labels["k3d.cluster"]==$c and (.NetworkSettings.Ports["30080/tcp"]==[{"HostIp":"127.0.0.1","HostPort":"3000"}])' >/dev/null
+          export OCC_URL=http://127.0.0.1:3000 OCC_SERVICE_KEY_FILE="$key"
+          ns=$("$RUNNER_TEMP/after3-occ" namespace list -o json 2>"$root/ns.err" | jq -er 'map(select(.name=="default" and .status=="ready"))|select(length==1)|.[0].id')
+          [[ $ns =~ ^[[:alnum:]_-]+$ ]]
+          printf 'OCC_URL=%s\nOCC_SERVICE_KEY_FILE=%s\nOCC_NAMESPACE=%s\n' "$OCC_URL" "$key" "$ns" >>"$GITHUB_ENV"
+          echo 'Pinned observer and offline-review function verified on the disposable target'
+      - name: Create the new private full stock backup
+        id: backup
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/private-comparison";cd "$root/home"
+          core() { env -i PATH="$root/bin:$PATH" HOME="$root/home" OPENCLAW_HOME="$root/home" openclaw "$@" >>"$root/core.log" 2>&1; }
+          core setup --baseline || { echo 'Baseline setup failed'; exit 1; }
+          core backup create --verify --output "$root/full.tar.gz" || { echo 'Stock capture failed'; exit 1; }
+          env -i PATH="$root/bin:$PATH" HOME="$root/home" OPENCLAW_HOME="$root/home" openclaw backup verify "$root/full.tar.gz" --json >"$root/verify.json" 2>"$root/verify.err"
+          jq -e '.ok==true and .sqliteInventoryVerified==true and .symlinkCount==0 and ((.profile // "")=="")' "$root/verify.json" >/dev/null
+          echo 'Private stock full backup verified'
+      - name: Review paths
+        if: ${{ !cancelled() && steps.backup.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          node validation/scripts/qualification/gateway-review-comparison.mjs paths
+      - name: Review alias
+        if: ${{ !cancelled() && steps.backup.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          node validation/scripts/qualification/gateway-review-comparison.mjs alias
+      - name: Review acp
+        if: ${{ !cancelled() && steps.backup.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          node validation/scripts/qualification/gateway-review-comparison.mjs acp
+      - name: Review workspace — before
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          node validation/scripts/qualification/gateway-review-comparison.mjs workspace before
+      - name: Review workspace — after
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          node validation/scripts/qualification/gateway-review-comparison.mjs workspace after
+      - name: Review names — before
+        if: ${{ !cancelled() && steps.backup.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          node validation/scripts/qualification/gateway-review-comparison.mjs names before
+      - name: Review names — after
+        if: ${{ !cancelled() && steps.backup.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          node validation/scripts/qualification/gateway-review-comparison.mjs names after
+      - name: Review enroll
+        if: ${{ !cancelled() && steps.backup.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          node validation/scripts/qualification/gateway-review-comparison.mjs enroll
       - name: Stop this stack
         id: teardown
         if: always() && env.OCC_DEVELOPMENT_STATE_DIRECTORY != ''
