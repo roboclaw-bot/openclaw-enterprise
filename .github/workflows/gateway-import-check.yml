@@ -75,6 +75,8 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          # Load stock k3d networking modules; leave sysctls and security profiles unchanged.
+          sudo modprobe --all iptable_nat iptable_filter iptable_mangle br_netfilter
           echo 'occ dev up'
           if ! ./bin/occ dev up >"$RUNNER_TEMP/up.log" 2>&1; then
             grep -E 'primary_stage=|^.[Oo]cc-dev-(timing|outcome)' "$RUNNER_TEMP/up.log" | cut -c1-150 | tail -14 || true
@@ -95,6 +97,14 @@ jobs:
           grep -E '^(OpenClaw Enterprise development stack is ready|Deployment:|Sandbox Driver:)' "$RUNNER_TEMP/up.log"
           ./bin/occ dev check >"$RUNNER_TEMP/check.log" 2>&1
           echo 'occ dev check passed'
+      - name: Exercise indexed history projection in the isolated k3d pod
+        if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
+        working-directory: validation/scripts/qualification/gateway-history
+        run: |
+          set -euo pipefail
+          umask 077
+          ./run 2>&1 | tee "$RUNNER_TEMP/history-phases"
+          grep -Fxq 'gateway-history: verified' "$RUNNER_TEMP/history-phases"
       - name: Verify a 2026.12.6 producer archive with the 2026.12.14 target
         if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
         working-directory: validation

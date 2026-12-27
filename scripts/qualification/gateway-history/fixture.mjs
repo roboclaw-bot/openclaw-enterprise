@@ -20,6 +20,7 @@ const digest = (value) => createHash("sha256").update(value).digest("hex");
 const remove = (file) => fs.rmSync(file, { recursive: true });
 const phase = (name) => process.stdout.write(`gateway-history: ${name}\n`);
 
+let failedAt = "environment";
 function profile(name, port, sourceSetting) {
   const root = path.join(base, name);
   fs.mkdirSync(root);
@@ -104,12 +105,14 @@ const rpc = (who, method, params = {}) =>
   );
 
 function pairedDevices(who) {
+  failedAt = "device-inventory";
   return rpc(who, "device.pair.list")
     .paired.map(({ deviceId }) => digest(deviceId))
     .sort();
 }
 
 function disabledJobs(who, name) {
+  failedAt = "cron-list";
   const result = rpc(who, "cron.list", { includeDisabled: true, query: name });
   assert.equal(result.hasMore, false);
   return result.jobs.filter((job) => job.name === name && !job.enabled).map((job) => job.id);
@@ -161,19 +164,23 @@ async function gateway(who, visit) {
 // Never manufacture a receipt or relocate a bound pair.
 function localIdentity(who) {
   const shared = path.join(who.state, "state/openclaw.sqlite");
+  failedAt = "identity-store";
   const current = fs.statSync(shared, { bigint: true });
   const db = new DatabaseSync(path.join(who.state, "client/credentials.sqlite"), {
     readOnly: true,
   });
   try {
+    failedAt = "identity-migration";
     const row = db
       .prepare("SELECT phase, source_store FROM client_credential_migration WHERE version = 1")
       .get();
     assert.equal(row.phase, "complete");
+    failedAt = "identity-binding";
     const bound = JSON.parse(row.source_store).sharedFile;
     assert.equal(path.resolve(who.state, bound.path), fs.realpathSync(shared));
     assert.equal(bound.ino, String(current.ino));
     assert.equal(bound.dev, String(current.dev));
+    failedAt = "identity-primary";
     const identity = db
       .prepare("SELECT device_id FROM device_identities WHERE identity_key = 'primary'")
       .get();
@@ -207,22 +214,29 @@ async function scenario() {
   const setting = randomUUID();
   const marker = Buffer.from(nonce());
   phase("source");
+  failedAt = "source-profile";
   const source = profile("source", 18791, setting);
+  failedAt = "source-baseline";
   cli(source, "setup", "--baseline");
+  failedAt = "source-document";
   fs.writeFileSync(path.join(source.state, "workspace/marker.txt"), marker, { flag: "wx" });
   const jobName = `qualification-${randomUUID()}`;
+  failedAt = "source-gateway-health";
   const expected = await gateway(source, () => {
     const sessions = [];
     for (const [i, count] of [2, 3].entries()) {
+      failedAt = "source-session-create";
       const created = rpc(source, "sessions.create", {
         agentId: "main",
         label: `history-probe-${i}`,
       });
+      failedAt = "source-session-response";
       assert.ok(
         created.ok && typeof created.key === "string" && typeof created.sessionId === "string",
       );
       // Only the opaque, local dashboard namespace is admitted. Channel, room,
       // thread and user-supplied keys cannot enter this fixture.
+      failedAt = "source-session-key";
       assert.match(
         created.key,
         /^agent:main:dashboard:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/,
@@ -230,15 +244,19 @@ async function scenario() {
       const session = { key: created.key, id: created.sessionId, messages: [] };
       for (let j = 0; j < count; j++) {
         const text = randomUUID();
+        failedAt = "source-chat-inject";
         const response = rpc(source, "chat.inject", { sessionKey: created.key, message: text });
+        failedAt = "source-chat-response";
         assert.ok(
           response.ok && typeof response.messageId === "string" && response.messageId.length > 0,
         );
         session.messages.push({ text, id: response.messageId });
       }
+      failedAt = "source-artifacts";
       checkNoArtifacts(source, session.key);
       sessions.push(session);
     }
+    failedAt = "source-cron-add";
     rpc(source, "cron.add", {
       name: jobName,
       enabled: false,
@@ -253,24 +271,30 @@ async function scenario() {
     ) {
       throw new Unqualified("authority");
     }
+    failedAt = "source-shutdown";
     return sessions;
   });
+  failedAt = "source-counts";
   assert.equal(new Set(expected.map((s) => s.id)).size, 2);
   assert.equal(new Set(expected.flatMap((s) => s.messages.map((m) => m.id))).size, 5);
+  failedAt = "source-expectations";
   save(path.join(base, "expectations.json"), expected);
   const originalIdentity = localIdentity(source);
 
   phase("archive");
   const archive = path.join(base, "capture.tar.gz");
+  failedAt = "archive-create";
   cli(source, "backup", "create", "--verify", "--output", archive);
   remove(source.root); // Neither SDK resolution nor readback can use the live source.
   const reader = profile("reader", 18792);
+  failedAt = "archive-verify";
   const report = JSON.parse(cli(reader, "backup", "verify", archive, "--json"));
   assert.ok(
     report.ok && report.sqliteInventoryVerified && report.symlinkCount === 0 && !report.profile,
   );
   assert.equal(report.runtimeVersion, version);
   assert.match(report.archiveRoot, /^[A-Za-z0-9][A-Za-z0-9._+-]*$/);
+  failedAt = "archive-manifest";
   const manifest = JSON.parse(
     execFileSync("tar", ["-xOzf", archive, "--", report.archiveRoot + "/manifest.json"], {
       cwd: reader.env.HOME,
@@ -295,10 +319,12 @@ async function scenario() {
   const stage = path.join(base, "stage");
   // The only possible input is the local SQLite fixture just created. Do not
   // accept a user archive or invoke the archived configuration in staging.
+  failedAt = "archive-restore";
   cli(reader, "backup", "restore", archive, "--target", stage, "--json");
   const archived = path.join(stage, report.archiveRoot, "payload/posix/proof/source/state");
   assert.equal(fs.realpathSync(archived), archived);
   assert.deepEqual(json(path.join(stage, report.archiveRoot, "manifest.json")), manifest);
+  failedAt = "archive-data";
   const settings = json(path.join(archived, "openclaw.json")); // data only
   assert.equal(settings.messages.responsePrefix, setting);
   assert.equal(settings.gateway.auth.token, source.token);
@@ -306,28 +332,36 @@ async function scenario() {
   assert.equal(digest(archivedMarker), digest(marker));
 
   phase("projection");
+  failedAt = "sdk-stage";
   node(reader, [helper, "stage", archived]);
   remove(stage);
   fs.unlinkSync(archive);
   remove(reader.root);
 
   phase("destination");
+  failedAt = "destination-profile";
   const destination = profile("destination", 18793);
+  failedAt = "destination-baseline";
   cli(destination, "setup", "--baseline");
   // Start once to establish the stock state/client pair at its final location.
+  failedAt = "destination-health";
   await gateway(destination, () => {});
   const freshIdentity = localIdentity(destination);
   assert.notEqual(freshIdentity, originalIdentity);
+  failedAt = "sdk-write";
   node(destination, [helper, "write", destination.state]);
   // A selected ordinary file is separate from transcript conversion, not an
   // OpenShell workspace handoff. Never activate archived bootstrap documents.
+  failedAt = "destination-document";
   const documents = path.join(destination.state, "workspace/imported");
   fs.mkdirSync(documents);
   const document = path.join(documents, "marker.txt");
   fs.writeFileSync(document, archivedMarker, { flag: "wx", mode: 0o600 });
 
   phase("readback");
+  failedAt = "sdk-readback";
   node(destination, [helper, "readback", destination.state]);
+  failedAt = "destination-rpc-health";
   await gateway(destination, () => {
     const devices = pairedDevices(destination);
     if (
@@ -338,9 +372,13 @@ async function scenario() {
       throw new Unqualified("authority");
     }
     for (const session of expected) {
+      failedAt = "destination-history";
       const result = rpc(destination, "chat.history", { sessionKey: session.key, limit: 10 });
+      failedAt = "destination-session";
       assert.equal(result.sessionId, session.id);
+      failedAt = "destination-artifacts";
       checkNoArtifacts(destination, session.key);
+      failedAt = "destination-messages";
       assert.deepEqual(
         result.messages.map((m) => [m.role, m.content.map((b) => [b.type, b.text])]),
         session.messages.map((m) => ["assistant", [["text", m.text]]]),
@@ -348,6 +386,7 @@ async function scenario() {
     }
   });
   assert.equal(localIdentity(destination), freshIdentity);
+  failedAt = "destination-config";
   const finalConfig = json(destination.config);
   assert.equal(finalConfig.gateway.auth.token, destination.token);
   assert.notEqual(destination.token, source.token);
@@ -368,6 +407,7 @@ async function scenario() {
 try {
   await scenario();
 } catch (error) {
+  phase("failed-at=" + failedAt);
   if (error instanceof Unqualified) {
     phase("unqualified=" + error.message);
   }
