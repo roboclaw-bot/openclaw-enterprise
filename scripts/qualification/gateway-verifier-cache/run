@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+exec 2>/dev/null
+stage=environment
+finish(){ rc=$?; if ((rc)); then printf 'Verifier: failed stage=%s\n' "$stage"; fi; }
+trap finish EXIT
+[[ $# == 1 && ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 &&
+   ${GITHUB_REPOSITORY:-} == roboclaw-bot/openclaw-enterprise && ${GITHUB_ACTOR:-} == roboclaw-bot && ${GITHUB_REF:-} == refs/heads/validation/gateway-import-check && ${GITHUB_EVENT_NAME:-} == push &&
+   ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]*$ && ${GITHUB_RUN_ATTEMPT:-} == 1 && ${VR_START:-} =~ ^[0-9]+$ &&
+   -z ${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${KUBECONFIG:-}${OCC_SERVICE_KEY_FILE:-}${OCC_DEVELOPMENT_IMAGE_REGISTRY_CONTAINER:-} ]]
+case $1 in prepare|seed|up|cold-before|cold-after|warm-load|warm-before|warm-after|down|cleanup) ;; *) exit 2;; esac
+owner="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT";root="$RUNNER_TEMP/registry-verifier-$owner"; validation="$GITHUB_WORKSPACE/validation";release="$GITHUB_WORKSPACE/release"
+[[ $(realpath -e "$RUNNER_TEMP") == "$RUNNER_TEMP" && $(git -C "$validation" rev-parse HEAD) == "$GITHUB_SHA" && $(git -C "$release" rev-parse HEAD) == 433db8334ceb6f1c23b4d0ababe67899fcb76112 && $RELEASE_SHA == 433db8334ceb6f1c23b4d0ababe67899fcb76112 ]]
+if [[ $1 == prepare ]];then mkdir -m 700 "$root";printf '%s' "$owner" > "$root/owner";mkdir -m 700 "$root/home" "$root/tmp" "$root/config";fi
+if [[ ! -e $root && ( $1 == cleanup || $1 == down ) ]];then echo 'Verifier: no owned fixture';exit 0;fi
+[[ -O $root && $(realpath -e "$root") == "$root" && $(stat -c %a "$root") == 700 && $(cat "$root/owner") == "$owner" ]]
+d="$validation/scripts/qualification/gateway-verifier-cache"
+if [[ $1 == prepare ]];then
+  stage=exact-inputs
+  new=d8c9ea755b4e46cad1ecf48365f48dac8dbbf463;old=9a9241a586b934800c1797d14797c330368573de
+  [[ $(git -C "$validation" show -s --format=%P HEAD) == "cec0583a25f296e35506d6d962c3e1ad7a148b0e $new" &&
+     $(git -C "$validation" rev-parse "$new^") == 28a1795ebcddf39991b0e34d1ce46b23e19baf27 && $(git -C "$validation" rev-parse "$new~2") == "$old" ]]
+  for tag in before after;do
+    if [[ $tag == before ]];then rev=$old;tree=e151964f4e7cb8b4c0d7730abdaa63e58578be32;blob=335d92c9077f81d04dc017b012b0a6bf338ebeb1;else rev=$new;tree=585027bd31509b934213b91d171b9589d6530bfd;blob=cbaef4aa3b08c4af459c3b4e22bc9eb306e8b6f5;fi
+    src="$root/$tag";git -C "$validation" worktree add --quiet --detach "$src" "$rev"
+    [[ $(git -C "$src" rev-parse HEAD) == "$rev" && $(git -C "$src" rev-parse 'HEAD^{tree}') == "$tree" &&
+       $(git -C "$src" hash-object tests/integration/dev-up-openshell-k3d-real.test.mjs) == "$blob" && -z $(git -C "$src" status --porcelain --untracked-files=all) ]]
+    [[ $(git -C "$src" hash-object deploy/runtime/openclaw-source.json) == 03103c0ab57699ecb377de1404f8ee1986bf50ff ]]
+    (cd "$src"; go build -buildvcs=true -trimpath -o "$root/occ-$tag" ./cmd/occ) >/dev/null
+    info=$(go version -m "$root/occ-$tag");[[ $info == *"vcs.revision=$rev"* && $info == *"vcs.modified=false"* ]]
+  done
+  [[ $(git -C "$root/after" hash-object tests/helpers/gateway-verifier-image.mjs) == c2d3ae445c6c6413a46e99aae60079aecf5532ca ]]
+  stage=stock-tools
+  (cd "$release";go build -trimpath -o bin/occ ./cmd/occ && bash scripts/ci/setup-tools.sh k3d) >/dev/null
+  command -v skopeo >/dev/null;command -v docker >/dev/null;command -v tar >/dev/null
+  # Stock release k3d networking only; no daemon or storage changes.
+  sudo modprobe --all iptable_nat iptable_filter iptable_mangle br_netfilter
+fi
+stage="$1"
+if [[ $1 == down ]];then budget=155;elif [[ $1 == cleanup ]];then budget=50;else budget=$((VR_START+1510-$(date +%s)));fi
+((budget>0))
+env -i PATH="$PATH" HOME="$root/home" TMPDIR="$root/tmp" VR_ROOT="$root" VR_OWNER="$owner" VR_RELEASE="$release" VR_VALIDATION="$validation" VR_START="$VR_START" \
+  DOCKER_CONFIG="$root/config" timeout --kill-after=3s "${budget}s" node "$d/proof.mjs" "$1"
