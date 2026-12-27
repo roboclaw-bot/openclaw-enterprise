@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 
 class Unqualified extends Error {}
-const sdkReasons = ["sdk", "session-inventory", "raw-inventory", "topology", "non-text"];
+const sdkReasons = ["sdk", "session-inventory", "raw-inventory", "topology", "non-text", "branch"];
 const base = "/proof";
 const launcher = "/app/node_modules/openclaw/openclaw.mjs";
 const helper = path.join(import.meta.dirname, "history.mjs");
@@ -362,6 +362,26 @@ async function scenario() {
       checkNoArtifacts(source, session.key);
       sessions.push(session);
     }
+    failedAt = "branch-create";
+    const created = rpc(source, "sessions.create", {
+      agentId: "main",
+      label: "history-probe-branch",
+    });
+    assert.equal(created.ok, true);
+    assert.match(created.key, /^agent:main:dashboard:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+    assert.ok(typeof created.sessionId === "string" && created.sessionId.length > 0);
+    checkNoArtifacts(source, created.key);
+    const epoch = Date.now() - 10000;
+    const branch = {
+      key: created.key,
+      id: created.sessionId,
+      messages: [1, 2, 3].map((i) => ({
+        id: randomUUID(),
+        text: randomUUID(),
+        now: epoch + 10 * i,
+        timestamp: epoch + i,
+      })),
+    };
     failedAt = "source-cron-add";
     rpc(source, "cron.add", {
       name: jobName,
@@ -376,14 +396,21 @@ async function scenario() {
     }
     const identity = establishPair(source, "source");
     failedAt = "source-shutdown";
-    return { sessions, identity };
+    return { sessions, identity, branch };
   });
-  const { sessions: expected, identity: originalIdentity } = sourceResult;
+  const { sessions: expected, identity: originalIdentity, branch } = sourceResult;
   failedAt = "source-counts";
   assert.equal(new Set(expected.map((s) => s.id)).size, 2);
   assert.equal(new Set(expected.flatMap((s) => s.messages.map((m) => m.id))).size, 5);
   failedAt = "source-expectations";
   save(path.join(base, "expectations.json"), expected);
+  assert.equal(new Set([...expected, branch].map((s) => s.id)).size, 3);
+  assert.equal(new Set([...expected, branch].flatMap((s) => s.messages.map((m) => m.id))).size, 8);
+  save(path.join(base, "branch-fixture.json"), branch);
+  failedAt = "branch-seed";
+  node(source, [helper, "seed-branch", source.state]);
+  failedAt = "branch-source-graph";
+  node(source, [helper, "source-graph", source.state]);
   assert.equal(localIdentity(source), originalIdentity);
 
   phase("archive");
@@ -446,6 +473,16 @@ async function scenario() {
   fs.unlinkSync(archive);
   remove(reader.root);
 
+  failedAt = "branch-batch-control";
+  const batch = profile("batch-control", 18794);
+  setupGateway(batch, "batch-control");
+  failedAt = "branch-batch-control";
+  node(batch, [helper, "batch-write", batch.state]);
+  node(batch, [helper, "batch-read", batch.state]);
+  assert.equal(launches.get(batch) ?? 0, 0);
+  remove(batch.root);
+  phase("batch-linearized");
+
   phase("destination");
   failedAt = "destination-profile";
   const destination = profile("destination", 18793);
@@ -494,6 +531,18 @@ async function scenario() {
         session.messages.map((m) => ["assistant", [["text", m.text]]]),
       );
     }
+    failedAt = "branch-serving";
+    const result = rpc(destination, "chat.history", { sessionKey: branch.key, limit: 10 });
+    assert.equal(result.sessionId, branch.id);
+    assert.deepEqual(
+      result.messages.map((m) => [m.role, m.content, m.timestamp]),
+      [branch.messages[0], branch.messages[2]].map((m) => [
+        "assistant",
+        [{ type: "text", text: m.text }],
+        m.timestamp,
+      ]),
+    );
+    checkNoArtifacts(destination, branch.key);
   }
 
   failedAt = "first-start-health";
@@ -506,6 +555,8 @@ async function scenario() {
   assert.equal(launches.get(destination), 1);
   assert.equal(localIdentity(destination), freshIdentity);
   assert.deepEqual(destinationFiles(destination), files);
+  failedAt = "branch-first-readback";
+  node(destination, [helper, "readback", destination.state]);
   phase("first-start-verified");
 
   failedAt = "second-start-health";
@@ -516,6 +567,7 @@ async function scenario() {
   failedAt = "restart-sdk-readback";
   node(destination, [helper, "readback", destination.state]);
   phase("second-start-verified");
+  phase("branch-preserved");
   failedAt = "destination-config";
   const finalConfig = json(destination.config);
   assert.equal(finalConfig.gateway.auth.token, destination.token);

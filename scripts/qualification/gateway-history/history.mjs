@@ -43,14 +43,33 @@ let failure = 20;
 async function work() {
   const [action, root] = process.argv.slice(2);
   const writing = action === "write";
-  assert.ok(["pair", "stage", "write", "readback"].includes(action));
+  assert.ok(
+    [
+      "pair",
+      "stage",
+      "write",
+      "readback",
+      "seed-branch",
+      "source-graph",
+      "batch-write",
+      "batch-read",
+    ].includes(action),
+  );
   assert.equal(fs.realpathSync(root), root);
   let profile = "/proof/destination";
   if (action === "stage") {
     assert.ok(root.startsWith("/proof/stage/"));
     profile = "/proof/reader";
-  } else if (action === "pair" && root === "/proof/source/state") {
+  } else if (
+    action === "seed-branch" ||
+    action === "source-graph" ||
+    (action === "pair" && root === "/proof/source/state")
+  ) {
+    assert.equal(root, "/proof/source/state");
     profile = "/proof/source";
+  } else if (action === "batch-write" || action === "batch-read") {
+    assert.equal(root, "/proof/batch-control/state");
+    profile = "/proof/batch-control";
   } else {
     assert.equal(root, "/proof/destination/state");
   }
@@ -87,7 +106,7 @@ async function work() {
     agentId: "main",
     storePath: path.join(root, "agents/main/agent/openclaw-agent.sqlite"),
   };
-  if (!writing) {
+  if (!writing && action !== "batch-write") {
     assert.ok(fs.statSync(store.storePath).isFile());
   }
   const expected = JSON.parse(fs.readFileSync("/proof/expectations.json", "utf8"));
@@ -97,8 +116,22 @@ async function work() {
     (await listSessionEntriesAsync({ ...store, readConsistency: "latest" }))
       .map(({ sessionKey }) => sessionKey)
       .sort();
+  const branch = JSON.parse(fs.readFileSync("/proof/branch-fixture.json", "utf8"));
+  const inventory = [...selected, branch.key].sort();
+  assert.equal(new Set(inventory).size, 3);
+  const { qualifyBranch } = await import("./branch.mjs");
+  const checkBranch = () => qualifyBranch(action, store, branch, path.join(root, "workspace"));
+  if (["seed-branch", "source-graph", "batch-write", "batch-read"].includes(action)) {
+    failure = 25;
+    assert.deepEqual(
+      await keys(),
+      action === "batch-write" ? [] : action === "batch-read" ? [branch.key] : inventory,
+    );
+    await checkBranch();
+    return;
+  }
   failure = 21; // indexed session inventory
-  assert.deepEqual(await keys(), writing ? [] : [...selected].sort());
+  assert.deepEqual(await keys(), writing ? [] : inventory);
 
   const output = [];
   const projected = writing ? JSON.parse(fs.readFileSync("/proof/reviewed.json", "utf8")) : null;
@@ -244,9 +277,16 @@ async function work() {
   }
   if (writing) {
     assert.deepEqual(await keys(), [...selected].sort());
+    failure = 25;
+    await checkBranch();
+    assert.deepEqual(await keys(), inventory);
   } else if (action === "stage") {
+    failure = 25;
+    await checkBranch();
     fs.writeFileSync("/proof/reviewed.json", JSON.stringify(output), { flag: "wx", mode: 0o600 });
   } else {
+    failure = 25;
+    await checkBranch();
     const review = JSON.parse(fs.readFileSync("/proof/reviewed.json", "utf8"));
     assert.deepEqual(
       output.map((s) => s.events),

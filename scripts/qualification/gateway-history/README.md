@@ -43,47 +43,58 @@ relies on disposal of its VM.
   validates the config and reads back the bind mode and port before launch.
   Validation also checks the untouched baseline. Failure markers distinguish the
   command, JSON parsing, validity and path checks without printing config values.
-  The standalone loopback Gateway creates two sessions.
+  The standalone loopback Gateway creates the two linear controls and a third local session.
   The probe injects two and three distinct assistant text messages with no
   model call. A workspace document, non-default setting and random Gateway
   authentication token identify this fixture. A loopback CLI call with a shared
   token does not present a device identity. The probe connects the stock SDK
   client with read access in each fresh profile. It checks that the Gateway lists
   the profile's primary device and that the SQLite binding survives shutdown.
-  The source must also list its disabled schedule. After shutdown, the stock CLI
+  The source must also list its disabled schedule. After shutdown, three stock
+  strict SDK calls append a root and two text siblings to the third session.
+  A fresh process reads the stored graph and active path before the stock CLI
   creates a verified backup. The probe deletes the source before staging.
 - **Projection:** The stock verifier and staging restore use a separate home.
   The probe checks the SQLite inventory and reads archived configuration as
-  JSON data only. For each indexed session, it compares the raw event count
-  and last sequence, raw parent chain, visible messages and the IDs returned
-  by the source Gateway. The SDK batch writer accepts event IDs, not explicit
-  parents. The probe checks the reconstructed chain rather than assuming it.
-  Unexpected rows, forks, extra pages, non-text
-  content, missing events or listed artifacts fail the check.
+  JSON data only. The original two linear controls still check counts, order,
+  parent links, visible messages and all five source RPC IDs. The third
+  session must have exactly a header and three raw messages. The fixture checks
+  all three IDs, both siblings’ parent IDs, event and message times, text,
+  and the active path (root, right) against its source observations.
+  Unexpected events, extra pages or cross-session ancestry fail the check.
+- **Batch comparison:** In a separate empty profile, the unmodified batch SDK
+  receives all three reviewed messages. An independent read must show a chain:
+  right is now a child of left, and all three messages are visible. The batch
+  profile never launches and is discarded before destination setup.
 - **Destination, before first start:** Stock baseline setup runs in an empty
-  profile at the final path. The public SDK writes only the two reviewed
-  indexed sessions, then a separate SDK process checks the full projection:
-  keys, session IDs, event IDs, order, parent links, roles, text and timestamps.
+  profile at the final path. The original two transfers use the batch API.
+  For the third, strict single-message appends replay the reviewed raw events
+  in order with explicit parents. A new process checks all three sessions,
+  including the inactive sibling and the selected active path.
   The fixture checks the three physical SQLite files and the completed client
   receipt against the actual shared file. No destination Gateway has launched;
   no source database, configuration or credential file is copied. A missing
   store or incomplete binding fails the case, without a warm-up launch.
 - **First start and restart:** On first health, the stock client pairs and must
-  have a different identity from the source. Both launches must serve both
-  conversations with no source paired device, source schedule (enabled or
+  have a different identity from the source. Both launches must serve the two linear conversations and only the active
+  path of the third with no source paired device, source schedule (enabled or
   disabled), or session artifacts. After shutdown, each must retain the same
   device identity, binding and physical stores. A final fresh SDK read checks
-  IDs, parent links and timestamps after the second shutdown. The destination
+  IDs, parent links and timestamps after each shutdown. The destination
   token, absence of the source setting, and separate ordinary document digest
-  remain checked. Expect `offline-verified`, `first-start-verified`, then
-  `second-start-verified` before the final `verified`.
+  remain checked. Require `batch-linearized`, `offline-verified`,
+  `first-start-verified`, `second-start-verified`, and `branch-preserved` in order
+  before the final `verified`.
 
 Pinned stock sources: [empty-profile setup](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/commands/setup.ts#L236-L256),
 [shared/client binding on commit](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/infra/client-credential-migration.ts#L259-L281),
+the [strict append](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/plugin-sdk/session-transcript-runtime.ts#L527-L610),
+[parent selection](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/config/sessions/transcript-append-parent.ts#L1-L18),
 and the [public session upsert](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/plugin-sdk/session-store-runtime.ts#L527-L534).
 
 This fixture does not enumerate every physical transcript outside the session
-index. It does not qualify orphan or cold histories, fork or branch replay,
+index. It does not qualify orphan or cold histories, cross-session forks,
+leaf-control records, resets, compactions, supersessions,
 attachments, or authority removal from arbitrary backups. It does not seed
 provider sign-ins, approval rules, other access grants or queued deliveries. The
 document check is not an OpenShell workspace transfer. No Agent is provisioned:
