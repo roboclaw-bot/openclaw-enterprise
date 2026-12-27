@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Diagnostic continuation on the exact earlier comparison, without repeating CLI tests.
+# Run only six registered cases, serially on two new databases in the owned k3d fixture.
 set -Eeuo pipefail
 umask 077
 exec 2>/dev/null
@@ -17,8 +17,7 @@ export CATALOG_SRC="$GITHUB_WORKSPACE/measurement"
 validation="$GITHUB_WORKSPACE/validation"
 release="$GITHUB_WORKSPACE/release"
 export OCC_DEVELOPMENT_STATE_DIRECTORY="$RUNNER_TEMP/disposable-state"
-candidate=b0dbf8ae82f3e4d9f467a055c083ac8845f003f2
-baseline=2b3149127eb1c704e292f8397b12097525bd0610
+candidate=0f3db8e7bcbbe54fa62af65eccf16b317e60dcaa
 [[ $(git -C "$validation" rev-parse HEAD) == "$GITHUB_SHA" && $(git -C "$release" rev-parse HEAD) == 433db8334ceb6f1c23b4d0ababe67899fcb76112 ]]
 [[ $(realpath -e "$RUNNER_TEMP") == "$RUNNER_TEMP" ]]
 if [[ $1 == prepare ]]; then
@@ -32,20 +31,17 @@ invoke(){
      CATALOG_SRC="$CATALOG_SRC" CATALOG_PROJECT="$CATALOG_PROJECT" CATALOG_ROOT="$CATALOG_ROOT" CATALOG_RELEASE="$release" \
      CATALOG_START="$CATALOG_START" OCC_DEVELOPMENT_STATE_DIRECTORY="$OCC_DEVELOPMENT_STATE_DIRECTORY" \
      node "$validation/scripts/qualification/gateway-iam-audit/audit.mjs" "$1" | \
-     grep --line-buffered -E '^(IAM audit: (stage=[a-z0-9-]{1,40}|failed stage=[a-z0-9-]{1,40}|exact inputs verified|side=(before|after) (source and test blobs verified|isolated role and 164 receipts verified|fixture database removed|denial-control=pass|outage=baseline-wrong-authorization|outage=dependency-no-dispatch-no-denial-get-replay|cli=baseline-wrong-dependency-remedy-only|cli=all-three-remedies-pass|node-exit=[01] selected=2 skipped=0|go-exit=[01] selected=1 skipped=0)|diag (before|after) (process-exit=(none|[0-9]{1,3}) completion=(exit|signal|spawn-error|timeout)|case=(outage|denial|other) (event=(start|enqueue)|result=(pass|skip|fail|todo|not-reported)|duration=(lt1s|lt10s|lt30s|lt60s|ge60s|unknown)|error-kind=(TypeError|RangeError|AssertionError|AggregateError)|error-class=[a-z0-9-]{1,36}|failure-type=[a-zA-Z]{1,30}|frame=[a-z.-]{1,55}:[0-9]{1,6}|expected-actual=(exact-baseline-row|not-matched))|summary=(not-reported|([0-9]{1,2}|unknown)(,([0-9]{1,2}|unknown)){6})|stream-class=[a-z0-9-]{1,36}|tap-verdict=(match|no-match)|strict-events=(match|no-match) aggregate=(match|no-match)|readback=unavailable|readback namespaces=([0-9]{1,2}|out-of-range) rows=([0-9]{1,2}|out-of-range) denials=([0-9]{1,2}|out-of-range) attempts=(none|[0-9]{1,2}|out-of-range)|readback state=[a-z_]{1,20} reason=[a-zA-Z_]{1,45}|readback dispatched=(true|false|none|unknown) resolved=(true|false|none|unknown) receipt=(true|false|none|unknown) measured=(true|false|none|unknown))|both comparisons qualified|category=(assertion|dependency|permission|connection|timeout|unclassified|process|go-verdict|tap-verdict))|Catalog: (owned (Pod|namespace) absent|namespace (absent|not claimed)|stage=pod-delete-incomplete))$'
+     grep --line-buffered -E '^(Queue cases: ((failed )?stage=[a-z0-9-]{1,40}|six exact registrations verified|file=(member|dependency) (fresh database verified|166 receipts verified role=occ_app|database removed|selected=[24] passed=[0-4] skipped=(unknown|[0-9]{1,2}) exit=(none|[0-9]{1,3}) qualified=(true|false))|case=(denial|outage|recovery|revocation|placement|status) result=(pass|fail|skip|absent)|category=(assertion|timeout|connection|permission|module|migration|output-limit|test-plan|unclassified)|sqlstate=(23514|23505|23503|23502|42501|25P02|40001|40P01|42P01|42703|55000|55006|53300|08006|57P01|57014)|frame=(postgres-agent-provisioning-member.test.ts|postgres-agent-provisioning.test.ts|postgres-agent-provisioning-dependency-cases.ts|postgres-agent-provisioning-fixture.ts|postgres-agent-provisioning-setup.ts|postgres-work-queue.ts|worker.ts|migration-history.mjs|migrate-production.ts|wait-for.ts):[0-9]{1,6}|six registered cases passed|fixture databases absent)|Catalog: (owned (Pod|namespace) absent|namespace (absent|not claimed)|stage=pod-delete-incomplete))$'
 }
 case "$1" in
  prepare)
    stage=immutable-source
-   [[ $(git -C "$validation" show -s --format=%P HEAD) == "2533ae7cf0e966a2d469ade50655d48e16074c5f $candidate" &&
-      $(git -C "$validation" rev-parse "$candidate^") == 9a6ab137277e429c9a266f02d8f264b7ae6cab08 &&
-      $(git -C "$validation" rev-parse "$candidate~2") == 04a3e7735aff52a0a32d617bdab7c46d32bb21e2 &&
-      $(git -C "$validation" rev-parse "$candidate~3") == "$baseline" &&
-      $(git -C "$validation" rev-parse "$baseline^{tree}") == afc472f49a2aaa96b2e00975d46e47efc0c4cdd3 &&
+   [[ $(git -C "$validation" show -s --format=%P HEAD) == 3a3dc9eb7164b576755dc480ff2ef4c7b6c68985 &&
+      $(git -C "$validation" rev-parse HEAD~1^2) == "$candidate" &&
       $(git -C "$validation" rev-parse HEAD:scripts/qualification/gateway-catalog/pod.mjs) == c3f93fb826772c6a7300a05c853060b44ecc1604 ]]
    git -C "$validation" worktree add --quiet --detach "$CATALOG_SRC" "$candidate"
-   [[ $(git -C "$CATALOG_SRC" rev-parse 'HEAD^{tree}') == 470e8cfec1c2c9b16c339d3eb3458eb526ab25a4 &&
-      $(git -C "$CATALOG_SRC" rev-parse HEAD:migrations) == c1f7d47476f50fdfcaca6fbb3db159aa3910a35f &&
+   [[ $(git -C "$CATALOG_SRC" rev-parse 'HEAD^{tree}') == 0667cf0a3c3930649919aeec911be4f5b8a4d8e5 &&
+      $(git -C "$CATALOG_SRC" rev-parse HEAD:migrations) == eeb63ed19d9ad9afe0b4eec3d93e61679480bacb &&
       $(git -C "$CATALOG_SRC" rev-parse HEAD:tests/fixtures/migrations/provider-completed) == 619f5f8d680d2db3553c5a7db188c9f9baae8fed ]]
    stage=frozen-dependencies
    sum=81350b07e53c9538a02f1f2303b4290fa2d7be04e56e2a970c4cc4b417dc761de196edabd49d55c7dc9580db81007c44143e4e3d7e462b3000d23c255122d065
