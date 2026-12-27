@@ -69,9 +69,28 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          # The hosted VM is disposable. OCE checks legacy NAT and bridge support
+          # before it creates the first k3d node.
+          for module in ip_tables iptable_nat br_netfilter; do
+            if ! test -d "/sys/module/$module"; then echo "Not yet loaded: $module"; fi
+          done
+          sudo modprobe --all iptable_nat iptable_filter iptable_mangle br_netfilter
+          sudo sysctl -w net.bridge.bridge-nf-call-iptables=1
           echo 'occ dev up'
           if ! ./bin/occ dev up >"$RUNNER_TEMP/up.log" 2>&1; then
-            grep -E 'primary_stage=|^Creating |^Installing |^Preparing |^Importing |^Waiting ' "$RUNNER_TEMP/up.log" | cut -c1-130 | tail -12 || true
+            grep -E 'primary_stage=|^.[Oo]cc-dev-(timing|outcome)' "$RUNNER_TEMP/up.log" | cut -c1-150 | tail -14 || true
+            python3 - "$RUNNER_TEMP/up.log" <<'PY'
+          import re, sys
+          from pathlib import Path
+          log = Path(sys.argv[1]).read_text(errors="replace")
+          for line in log.splitlines():
+              if line.startswith("Error:"):
+                  words = line.partition(": ")[2].split()
+                  print("Startup diagnosis:", " ".join(word if re.fullmatch(r"[a-zA-Z_-]{1,22}", word) else "..." for word in words[:28]))
+          for message in ("cannot create", "permission denied", "failed to resolve", "unauthorized", "too many requests", "not found", "network policy", "timed out", "port is already in use", "disk space", "no such file", "could not resolve", "image revision", "refusing unsafe", "context deadline exceeded"):
+              if message in log.lower():
+                  print("Detected:", message)
+          PY
             exit 1
           fi
           grep -E '^(OpenClaw Enterprise development stack is ready|Deployment:|Sandbox Driver:)' "$RUNNER_TEMP/up.log"
@@ -89,6 +108,7 @@ jobs:
           export PATH="$RUNNER_TEMP/client:$PATH" HOME="$RUNNER_TEMP/home" OPENCLAW_HOME="$RUNNER_TEMP/home"
           cd "$RUNNER_TEMP/home"
           archive="$RUNNER_TEMP/private.tar.gz"
+          echo 'openclaw setup --baseline'
           openclaw setup --baseline >"$RUNNER_TEMP/setup.log" 2>&1
           echo 'openclaw backup create --verify'
           openclaw backup create --verify --output "$archive" >"$RUNNER_TEMP/backup.log" 2>&1
