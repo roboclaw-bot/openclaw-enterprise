@@ -19,7 +19,7 @@ const hash = async (f) =>
     .digest("hex");
 async function main() {
   process.umask(0o077);
-  assert(["tmpdir", "main", "defaults", "both", "neutral"].includes(mode));
+  assert(["workspace", "tmpdir", "main", "defaults", "both", "neutral"].includes(mode));
   assert.equal(e.GITHUB_REPOSITORY, "roboclaw-bot/openclaw-enterprise");
   assert.equal(e.GITHUB_ACTOR, "roboclaw-bot");
   assert.equal(e.GITHUB_REF, "refs/heads/validation/gateway-import-check");
@@ -55,7 +55,7 @@ async function main() {
   const inventory = () =>
     Promise.all(
       ["agent", "credential-source"].map(async (k) => {
-        const xs = JSON.parse((await occ("before4", [k, "list", "-o", "json"])).stdout);
+        const xs = JSON.parse((await occ("before5", [k, "list", "-o", "json"])).stdout);
         assert(Array.isArray(xs) && xs.every((x) => typeof x.id === "string"));
         return xs.map((x) => x.id).sort();
       }),
@@ -85,7 +85,7 @@ async function main() {
       say("stock full backup verified; version=2026.12.14");
       const check = (tag, f, tm) =>
         occ(tag, ["agent", "import", "--check", "--archive", f, "-o", "json"], url, tm);
-      for (const tag of ["before4", "after4"])
+      for (const tag of ["before5", "after5"])
         for (const relative of [false, true]) {
           stage = tag + (relative ? "-relative" : "-absolute");
           const tm = relative ? basename(scratch) : scratch;
@@ -96,7 +96,7 @@ async function main() {
           } catch (x) {
             err = x;
           }
-          if (relative && tag === "before4") {
+          if (relative && tag === "before5") {
             assert.equal(err?.code, 1);
             assert.equal(err.stdout, "");
             assert.match(
@@ -127,6 +127,76 @@ async function main() {
           assert.equal(await hash(file), digest);
         }
       say("absolute and relative scratch empty");
+    } else if (mode === "workspace") {
+      stage = "workspace-author";
+      const docs = join(home, ".openclaw", "workspace", "docs");
+      await mkdir(docs, { recursive: true, mode: 0o700 });
+      const contents = "Synthetic review note: " + mark + "\n";
+      await writeFile(join(docs, "notes.md"), contents, { flag: "wx", mode: 0o600 });
+      const digest = await capture(file);
+      say("stock workspace backup verified");
+      let reference;
+      for (const tag of ["before5", "after5"])
+        for (const relative of [false, true]) {
+          const temp = relative ? "relative" : "absolute";
+          stage = tag + "-" + temp;
+          assert.deepEqual(await readdir(scratch), []);
+          let res, err;
+          try {
+            res = await exec(
+              join(tmp, tag + "-occ"),
+              ["agent", "import", "--review-workspace", "--archive", file, "-o", "json"],
+              {
+                ...opts,
+                env: {
+                  HOME: home,
+                  PATH: local.PATH,
+                  TMPDIR: relative ? basename(scratch) : scratch,
+                },
+              },
+            );
+          } catch (x) {
+            err = x;
+          }
+          if (tag === "before5" && relative) {
+            assert.equal(err?.code, 1);
+            assert.equal(err.stdout, "");
+            assert.match(
+              err.stderr,
+              /OpenClaw could not verify the backup; inspect it locally with openclaw backup verify/u,
+            );
+            safe(err.stderr, [basename(file)]);
+          } else {
+            if (err) throw err;
+            assert.equal(res.stderr, "");
+            safe(res.stdout, [contents]);
+            const v = JSON.parse(res.stdout);
+            assert.equal(v.imported, false);
+            assert(Array.isArray(v.files));
+            const matched = v.files.filter((x) => x.path === "docs/notes.md");
+            assert.deepEqual(matched, [
+              {
+                path: "docs/notes.md",
+                bytes: Buffer.byteLength(contents),
+                sha256: createHash("sha256").update(contents).digest("hex"),
+                proposedDestination: "imported/notes.md",
+                disposition: "document-not-selected",
+              },
+            ]);
+            if (reference) assert.deepEqual(v, reference);
+            else reference = v;
+          }
+          assert.equal(await hash(file), digest);
+          assert.deepEqual(await readdir(scratch), []);
+          say(
+            tag +
+              " " +
+              temp +
+              (tag === "before5" && relative
+                ? " offline verifier-refusal exit=1; scratch empty"
+                : " offline metadata verified; no contents; imported=false; scratch empty"),
+          );
+        }
     } else {
       const config = join(root, "openclaw.json"),
         workspace = await mkdtemp(join(home, mark + "-main-")),
@@ -185,7 +255,7 @@ async function main() {
       );
       const defPath = "agents.defaults.models.*.agentRuntime.id",
         mainPath = "agents.entries.main.models.*.agentRuntime.id";
-      for (const tag of ["before4", "after4"])
+      for (const tag of ["before5", "after5"])
         for (const relative of [false, true]) {
           const temp = relative ? "relative" : "absolute";
           stage = tag + "-preview-" + temp;
@@ -218,7 +288,7 @@ async function main() {
           }
           assert.deepEqual(await readdir(scratch), []);
           assert.equal(await hash(file), digest);
-          if (tag === "before4" && relative) {
+          if (tag === "before5" && relative) {
             assert.equal(failure?.code, 1);
             assert.equal(failure.stdout, "");
             assert.match(
@@ -227,7 +297,7 @@ async function main() {
             );
             safe(failure.stderr, [basename(file), "codex", workspace, agentDir, defW]);
             assert.deepEqual(getStats(), { posts: 0, status: 0 });
-            say("before4 relative verifier-refusal exit=1; zero validation POSTs; scratch empty");
+            say("before5 relative verifier-refusal exit=1; zero validation POSTs; scratch empty");
             continue;
           }
           if (failure) throw failure;
@@ -252,11 +322,14 @@ async function main() {
             assert.equal(m.get(p), "replaced");
           assert.equal(m.get("env"), "omitted");
           const paths = doc.settings.filter((x) => x.path.endsWith("agentRuntime.id"));
-          const wanted = [
-            ...(defOn ? [defPath] : []),
-            ...(mainOn ? [mainPath] : []),
-            ...(!mainOn && !defOn ? ["agentRuntime.id"] : []),
-          ];
+          const wanted =
+            tag === "before5"
+              ? [defPath]
+              : [
+                  ...(defOn ? [defPath] : []),
+                  ...(mainOn ? [mainPath] : []),
+                  ...(!mainOn && !defOn ? ["agentRuntime.id"] : []),
+                ];
           assert.deepEqual(
             paths.map((x) => x.path),
             wanted,

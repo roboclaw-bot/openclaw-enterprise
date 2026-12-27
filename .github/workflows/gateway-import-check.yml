@@ -1,4 +1,4 @@
-name: Integrated settings preview and archive preflight
+name: Combined CLI import snapshot and routing scopes
 
 on:
   push:
@@ -55,16 +55,16 @@ jobs:
         run: python3 validation/scripts/qualification/gateway-cli-scopes/go.py prepare
       - name: Go entry limit — before
         if: ${{ !cancelled() && steps.pairs.outcome == 'success' }}
-        run: python3 validation/scripts/qualification/gateway-cli-scopes/go.py archive before4
+        run: python3 validation/scripts/qualification/gateway-cli-scopes/go.py archive before5
       - name: Go entry limit — after
         if: ${{ !cancelled() && steps.pairs.outcome == 'success' }}
-        run: python3 validation/scripts/qualification/gateway-cli-scopes/go.py archive after4
+        run: python3 validation/scripts/qualification/gateway-cli-scopes/go.py archive after5
       - name: Go routing scopes — before
         if: ${{ !cancelled() && steps.pairs.outcome == 'success' }}
-        run: python3 validation/scripts/qualification/gateway-cli-scopes/go.py routing before4
+        run: python3 validation/scripts/qualification/gateway-cli-scopes/go.py routing before5
       - name: Go routing scopes — after
         if: ${{ !cancelled() && steps.pairs.outcome == 'success' }}
-        run: python3 validation/scripts/qualification/gateway-cli-scopes/go.py routing after4
+        run: python3 validation/scripts/qualification/gateway-cli-scopes/go.py routing after5
       - name: Verify published controller and runtime
         id: images
         if: ${{ !cancelled() && steps.release_inputs.outcome == 'success' && steps.pairs.outcome == 'success' }}
@@ -110,7 +110,7 @@ jobs:
               a=code.index('async function '+name+'('); b=code.index('\n}\n',a)+2; fn=code[a:b]
               assert hashlib.sha256(fn.encode()).hexdigest()==want
               return fn
-          observer=fixture('after4','observeGatewayDraft','c77d7ca24399f67ae90994d573c4d3940c4c86e3667450ed57f17949834fd078')
+          observer=fixture('after5','observeGatewayDraft','c77d7ca24399f67ae90994d573c4d3940c4c86e3667450ed57f17949834fd078')
           prefix='import assert from "node:assert/strict";\nimport {once} from "node:events";\nimport {createServer as realServer,request as httpRequest} from "node:http";\nlet posts=0,status=0;export const resetStats=()=>{posts=0;status=0};export const getStats=()=>({posts,status});const createServer=(fn)=>realServer((req,res)=>{if(req.method==="POST"&&req.url==="/namespaces/"+process.env.OCC_NAMESPACE+"/agents/validate"){posts++;res.once("finish",()=>{status=res.statusCode})}fn(req,res)});\n'
           (tmp/'review-observer.mjs').write_text(prefix+'export '+observer)
           MODULES
@@ -121,7 +121,7 @@ jobs:
           cluster=$(jq -er --arg repo "$GITHUB_WORKSPACE/release" --arg key "$key" 'select(.version==3 and .deploymentMode=="k3d" and .sandboxDriver=="openshell" and .computeDriver=="kubernetes" and .containerEngine=="docker" and .repository==$repo and .apiPort==3000 and .keyOwned and .keyPath==$key) | .cluster | select(test("^occ-dev-[a-z0-9]{10}$"))' "$state/state.json")
           docker inspect "k3d-$cluster-serverlb" | jq -e --arg c "$cluster" '.[0] | .State.Running and .Config.Labels["k3d.cluster"]==$c and (.NetworkSettings.Ports["30080/tcp"]==[{"HostIp":"127.0.0.1","HostPort":"3000"}])' >/dev/null
           export OCC_URL=http://127.0.0.1:3000 OCC_SERVICE_KEY_FILE="$key"
-          ns=$("$RUNNER_TEMP/before4-occ" namespace list -o json 2>/dev/null | jq -er 'map(select(.name=="default" and .status=="ready"))|select(length==1)|.[0].id')
+          ns=$("$RUNNER_TEMP/before5-occ" namespace list -o json 2>/dev/null | jq -er 'map(select(.name=="default" and .status=="ready"))|select(length==1)|.[0].id')
           [[ $ns =~ ^[[:alnum:]_-]+$ ]]
           printf '%s' "$ns" > "$root/namespace"
           test "$(jq -er .name "$root/openclaw-package/package.json")" = openclaw
@@ -134,6 +134,13 @@ jobs:
           budget=$((CLI_START + 1540 - $(date +%s)))
           (( budget > 0 )) || { echo 'CLI proof budget exhausted'; exit 1; }
           timeout --kill-after=3s "${budget}s" node validation/scripts/qualification/gateway-cli-scopes/live.mjs tmpdir
+      - name: Live paired comparison — workspace
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          budget=$((CLI_START + 1540 - $(date +%s)))
+          (( budget > 0 )) || { echo 'CLI proof budget exhausted'; exit 1; }
+          timeout --kill-after=3s "${budget}s" node validation/scripts/qualification/gateway-cli-scopes/live.mjs workspace
       - name: Live paired comparison — main
         if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
         run: |
