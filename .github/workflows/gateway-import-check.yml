@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      CANDIDATE: cc682270357b34fa1374b0417ba3c86fcdaa990f
-      CANDIDATE_TREE: 17c614951ba2bd09fa97a10efb1d635aba25c46d
+      CANDIDATE: 169d6af58a90b80eb23f62b03dbdacac6699d905
+      CANDIDATE_TREE: fc2413948cdec4e9bc66e4e8aa842637e034aed5
       HELPER_BLOB: 3c1dc9356239f2e175d077821f3e3179a8259a64
       CHART_TREE: 84d39f586a27ed01e6c70042d20bae2f3a1f846c
       OCC_DEVELOPMENT_CONTROL_PLANE: kubernetes
@@ -53,6 +53,18 @@ jobs:
       - name: Recreate older archive and exercise shipping mismatch
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash validation/scripts/qualification/gateway-target-version/run older
+      - name: Qualify 0165 queue compatibility, 0166 preservation and cleanup retries
+        id: queue
+        if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          budget=$((PROOF_START + 1445 - $(date +%s)))
+          (( budget > 0 )) || { echo 'Queue: failed stage=job-budget'; exit 1; }
+          timeout --kill-after=5s "${budget}s" bash validation/scripts/qualification/gateway-target-version/queue-run measure
+      - name: Remove and verify isolated PostgreSQL fixture
+        if: ${{ always() && env.PROOF_START != '' }}
+        timeout-minutes: 2
+        run: bash validation/scripts/qualification/gateway-target-version/queue-run cleanup
       - name: Tear down owned resources and erase private fixtures
         if: ${{ always() && env.PROOF_START != '' }}
         timeout-minutes: 3

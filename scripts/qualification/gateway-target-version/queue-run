@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+exec 2>/dev/null
+stage=environment
+finish(){ rc=$?; if (( rc )); then printf 'Queue: failed stage=%s\n' "$stage"; fi; }
+trap finish EXIT
+[[ $# == 1 && ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
+   ${GITHUB_REPOSITORY:-} == roboclaw-bot/openclaw-enterprise && ${GITHUB_ACTOR:-} == roboclaw-bot &&
+   ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/heads/validation/gateway-import-check &&
+   ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 && ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]*$ &&
+   ${GITHUB_RUN_ATTEMPT:-} =~ ^[1-9][0-9]*$ && ${PROOF_START:-} =~ ^[0-9]+$ &&
+   -z ${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${KUBECONFIG:-}${OCC_SERVICE_KEY_FILE:-}${OCC_TEST_DATABASE_URL:-}${DATABASE_URL:-} ]]
+owner="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+parent="/tmp/version-proof-$owner"
+root="$parent/queue-fixture"
+src="$root/queue-source"
+validation=$(realpath -e "$GITHUB_WORKSPACE/validation")
+expected_revision=169d6af58a90b80eb23f62b03dbdacac6699d905
+before=002ce9c5c047b2162553dc1421469d49095c2b54
+[[ $(git -C "$validation" rev-parse HEAD) == "$GITHUB_SHA" && $CANDIDATE == "$expected_revision" ]]
+if [[ $1 == cleanup && ! -e $root ]]; then printf 'Queue: fixture not claimed\n'; exit 0; fi
+[[ -d $parent && -O $parent && $(realpath -e "$parent") == "$parent" && $(stat -c %a "$parent") == 700 && $(cat "$parent/owner") == "$owner" ]]
+invoke(){
+  env -i PATH="$PATH" HOME="$root" TMPDIR="$root/tmp" CATALOG_SRC="$src" CATALOG_PROJECT="oce-catalog-$owner" CATALOG_ROOT="$root" CATALOG_RELEASE='' \
+    OCC_DEVELOPMENT_STATE_DIRECTORY="$parent/state" node "$validation/scripts/qualification/gateway-target-version/queue-proof.mjs" "$1" | \
+    grep --line-buffered -E '^(Queue: (stage=[a-z0-9-]{1,40}|failed stage=[a-z0-9-]{1,40}( category=[a-z0-9-]{1,35})?|PostgreSQL 18\.6; isolated bootstrap roles and 163 canonical receipts verified|baseline enqueue refused missing backup_version; SQLSTATE=42703|baseline expected refusal not verified|candidate 0165 enqueue, idempotent duplicate, lookup, claim and completion passed|0166 applied; 164 receipts; every prior work field preserved; four null and two false defaults verified|maxAttempts=1; started unresolved cleanup requeued and reclaimed at attempt 1|maxAttempts=1; recorded receipt preserved across cleanup retry and reclaim at attempt 1|focused queue qualification passed)|Catalog: (owned (Pod|namespace) absent|namespace (absent|not claimed)|stage=pod-delete-incomplete))$'
+}
+case "$1" in
+ measure)
+   stage=queue-fixture-ownership
+   [[ $(realpath -e "$parent/state") == "$parent/state" && -O $parent/state && $(stat -c %a "$parent/state/state.json") == 600 ]]
+   jq -e --slurpfile c "$parent/cluster.json" '.cluster==$c[0] and .repository=="" and .version==3 and .deploymentMode=="k3d" and .sandboxDriver=="openshell" and .computeDriver=="kubernetes" and .containerEngine=="docker" and .apiPort==3000' "$parent/state/state.json" >/dev/null
+   mkdir -m 700 "$root";printf 'oce-catalog-%s\n' "$owner" > "$root/owner";mkdir -m 700 "$root/tmp" "$root/bin"
+   stage=detached-queue-inputs
+   git -C "$validation" merge-base --is-ancestor "$expected_revision" "$GITHUB_SHA"
+   git -C "$validation" worktree add --quiet --detach "$src" "$before"
+   [[ $(git -C "$src" rev-parse 'HEAD^{tree}') == 8696f1381dbe90e90f7a5074b2844f91e1f2d716 &&
+      $(git -C "$src" rev-parse "$expected_revision^{tree}") == "$CANDIDATE_TREE" &&
+      $(git -C "$src" rev-parse 'HEAD:pnpm-lock.yaml') == baa8b43f4e8c44d18b6cd7cc515744c9198e0933 ]]
+   stage=frozen-queue-dependencies
+   sum=81350b07e53c9538a02f1f2303b4290fa2d7be04e56e2a970c4cc4b417dc761de196edabd49d55c7dc9580db81007c44143e4e3d7e462b3000d23c255122d065
+   [[ $(jq -er .packageManager "$src/package.json") == "pnpm@11.15.1+sha512.$sum" ]]
+   curl -q --fail --silent --proto '=https' --tlsv1.2 --max-time 65 https://registry.npmjs.org/pnpm/-/pnpm-11.15.1.tgz -o "$root/pnpm.tgz"
+   printf '%s  %s\n' "$sum" "$root/pnpm.tgz" | sha512sum --check --status
+   tar -xzf "$root/pnpm.tgz" -C "$root" --no-same-owner;ln -s "$root/package/$(jq -er .bin.pnpm "$root/package/package.json")" "$root/bin/pnpm"
+   export PATH="$root/bin:$PATH";cd "$src"; [[ $(pnpm --version) == 11.15.1 ]]
+   pnpm --filter '@openclaw-enterprise/occ...' install --frozen-lockfile --ignore-scripts --store-dir "$root/store" >/dev/null
+   stage=queue-proof;invoke measure
+   ;;
+ cleanup)
+   stage=queue-fixture-teardown
+   [[ -d $root && -O $root && $(realpath -e "$root") == "$root" && $(stat -c %a "$root") == 700 && $(cat "$root/owner") == "oce-catalog-$owner" ]]
+   invoke cleanup
+   if [[ -d $src ]]; then git -C "$validation" worktree remove "$src"; fi
+   ;;
+ *) exit 2;;
+esac

@@ -60,12 +60,27 @@ function inputs() {
     assert.equal(git(dir, "rev-parse", "HEAD^{tree}"), tree);
     cleanImageSource(dir);
   }
-  assert.equal(git(src, "rev-parse", "HEAD^"), "9fc973d7de46cd0adf8c01cd3366ee5e69ac580c");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1"), "605eecef23f0bc878805a1beadb522f21e2e65b7");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1^1"), "ddd32df8452c3747059ebc31fbe03d06de24ced7");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1^1^1"), "7c0c1e79b3b6ba40f2e0f92f1352f0608cc91585");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1^1^2"), "364126c3dab8bb2e9c6ee19877822ae1df2e0722");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1^1^1^1"), "a09d1a85386e8373e11a93bb016aad3713b892fc");
+  assert.equal(git(src, "rev-parse", "HEAD^"), "8d4508c4f6e0070db3e3755907009df54e537d4f");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1"), "002ce9c5c047b2162553dc1421469d49095c2b54");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1^1"), "cc682270357b34fa1374b0417ba3c86fcdaa990f");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1^1^1"), "9fc973d7de46cd0adf8c01cd3366ee5e69ac580c");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1^1^1^1"), "605eecef23f0bc878805a1beadb522f21e2e65b7");
+  assert.equal(
+    git(src, "rev-parse", "HEAD^1^1^1^1^1^1"),
+    "ddd32df8452c3747059ebc31fbe03d06de24ced7",
+  );
+  assert.equal(
+    git(src, "rev-parse", "HEAD^1^1^1^1^1^1^1"),
+    "7c0c1e79b3b6ba40f2e0f92f1352f0608cc91585",
+  );
+  assert.equal(
+    git(src, "rev-parse", "HEAD^1^1^1^1^1^1^2"),
+    "364126c3dab8bb2e9c6ee19877822ae1df2e0722",
+  );
+  assert.equal(
+    git(src, "rev-parse", "HEAD^1^1^1^1^1^1^1^1"),
+    "a09d1a85386e8373e11a93bb016aad3713b892fc",
+  );
   for (const [path, blob] of Object.entries({
     "apps/controller/src/worker.ts": "4c75cfc42f9902c79a36085f4a803943abdc34e8",
     "apps/controller/src/drivers/compute/ownership-failure.ts":
@@ -79,6 +94,9 @@ function inputs() {
     "internal/occdev/registry_k3d.go": "de174620c5cca4f672742c36108448d1b69f6322",
     "tests/helpers/gateway-import-version.ts": env.HELPER_BLOB,
     "deploy/helm/openclaw-enterprise": env.CHART_TREE,
+    "packages/occ/src/state/postgres-work-queue.ts": "5f2c99ed231b2f7beff5795f6ccbc37890599a7d",
+    "tests/integration/postgres-migration-compatibility.test.mjs":
+      "8d9891e4c0927917e6a6157ca2fdd9f48f074e28",
     migrations: "c1f7d47476f50fdfcaca6fbb3db159aa3910a35f",
     "migrations/meta/_canonical-history.json": "b9197b7e1634579a25aecca4a2224043b060719d",
     "scripts/migration-history.mjs": "a8c3f347f47c143d50120848c79ff5bdc00f7a8c",
