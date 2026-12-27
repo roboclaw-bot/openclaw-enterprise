@@ -674,6 +674,7 @@
     {
       "path": "tests/integration/postgres-agent-provisioning.test.ts",
       "expectedTests": [
+        "Gateway inspection intent requires one immutable placement receipt and a current lease",
         "Gateway version status projects package refusals and withholds unknown queue codes",
         "provisioning API queues one job and replays only the exact same request",
         "provisioning status judges claim liveness by the database clock, not the controller clock",
@@ -690,6 +691,7 @@
       ],
       "ownership": {
         "cases": {
+          "Gateway inspection intent requires one immutable placement receipt and a current lease": "agent/recover",
           "Gateway version status projects package refusals and withholds unknown queue codes": "agent/recover",
           "provisioning API queues one job and replays only the exact same request": "agent/first-start",
           "provisioning status judges claim liveness by the database clock, not the controller clock": "agent/first-start",

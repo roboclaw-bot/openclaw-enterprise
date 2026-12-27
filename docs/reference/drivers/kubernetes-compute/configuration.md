@@ -65,6 +65,8 @@ workloads. This setting does not select the identity of provider-owned Sandboxes
 [Version checks](../../../flows/gateway-import.md#6-measure-the-target-without-uploading)
 require a platform manifest matching the Gateway digest. Supply it inline or
 allow anonymous HTTPS registry access. Invalid inline data stops inspection.
+Dispatch and cleanup require worker read access to `kube-system` and the
+original tenant Namespace. Replacement cannot prove cleanup.
 
 Quotas and defaults cover both roles per tenant namespace, separately on each
 cluster. Quote quantities such as `cpu: "4"`. See [profile memory defaults](../../../guides/deploy/installation-profiles.md).

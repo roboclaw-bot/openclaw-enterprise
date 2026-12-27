@@ -21,11 +21,11 @@ Attach is not part of this plan.
 
 ### 1. Check the target version without uploading
 
-- The [CLI and worker](../../docs/flows/gateway-import.md#6-measure-the-target-without-uploading)
-  compare versions without upload. Keep the request ID for retries. Accept only
-  that ID and version. Audit admission, dispatch, denials and outcomes without
-  contents. Keep GET read-only. Recheck both create grants, actor, Installation
-  and Namespace readiness. The following recovery changes remain proposals.
+- The [version check](../../docs/flows/gateway-import.md#6-measure-the-target-without-uploading)
+  accepts only version and request ID. Compute records placement before CREATE.
+  Placement checks and failure reporting await qualification. Gate enforcement
+  and early slot release remain proposals. Reauthorize both grants and the
+  original actor. Keep GET read-only. Audit outcomes and denials without contents.
 - Extend [durable work](../../packages/occ/src/controller-work.ts) with a pre-Agent
   check. Under the Namespace lock, return the same handle on an exact replay,
   conflict on changed input and enforce one execution and at most two unsettled
@@ -271,6 +271,7 @@ It reports digests and destinations without approving files. No migration proof 
 
 ## Changelog
 
+- 2026-12-27: Record placement checks from `73e9bf216452` pending verification.
 - 2026-12-27: Propose storage and initializer qualification against `587f5413d157`.
 - 2026-12-27: Record pending recovery work at `b4bdfc4e142d`.
 - 2026-12-27: Propose cleanup-only recovery after inspecting `169d6af58a90`.

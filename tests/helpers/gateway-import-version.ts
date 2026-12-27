@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
@@ -184,6 +184,23 @@ export async function verifyGatewayVersionRefusals(options: VersionRefusalProof)
   );
   await options.assertCleanup();
 
+  // Bind the successful check to this actual cluster and tenant incarnation. No
+  // database credential, Kubernetes UID or receipt is copied into test output.
+  const systemNamespace = await object("get", "namespace", "kube-system");
+  assert.ok(
+    typeof systemNamespace.metadata.uid === "string" && typeof tenant.metadata.uid === "string",
+  );
+  const placement = createHash("sha256")
+    .update(
+      JSON.stringify([
+        "gateway-version-v1",
+        systemNamespace.metadata.uid,
+        options.tenantNamespace,
+        tenant.metadata.uid,
+      ]),
+    )
+    .digest("hex");
+
   // A nonempty policy must be refused even when its only selected peer is absent.
   const policyName = "version-proof-" + randomUUID();
   const peerLabel = "openclaw.dev/version-proof-peer";
@@ -266,9 +283,13 @@ try {
   await client.connect();
   const result = await client.query(
     "SELECT (NOT gateway_version_started AND gateway_creation_resolved AND gateway_creation_receipt IS NULL AND state='failed_permanent') AS absent FROM occ.controller_work WHERE work_kind='gateway_version' AND idempotency_key=$1 AND namespace_id=$2",
-    process.argv.slice(1),
+    process.argv.slice(1, 3),
   );
-  if (result.rowCount === 1 && result.rows[0].absent === true) {
+  const match = await client.query(
+    "SELECT EXISTS (SELECT FROM occ.gateway_version_placements p JOIN occ.controller_work w ON w.idempotency_key=p.work_id WHERE w.namespace_id=$2 AND w.idempotency_key=$1 AND w.state='succeeded' AND p.receipt=$3) AS original",
+    [process.argv[3], process.argv[2], process.argv[4]],
+  );
+  if (result.rowCount === 1 && result.rows[0].absent === true && match.rows[0]?.original === true) {
     process.stdout.write("not-dispatched");
   } else {
     process.exitCode = 2;
@@ -291,6 +312,8 @@ try {
       readbackProgram,
       checkId,
       options.namespaceId,
+      firstCheckId,
+      placement,
     );
     assert.ok(readback.stdout === "not-dispatched", "version proof durable non-creation");
     await options.assertCleanup();

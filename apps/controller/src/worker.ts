@@ -4497,15 +4497,17 @@ export class ControllerWorker {
     const recordCreation = (receipt: string | null) =>
       this.queue.recordGatewayVersionCreation(claim, receipt);
     const cleanup = (creationReceipt?: string) =>
-      this.withClaimHeartbeat(claim, (signal) =>
-        compute.cleanupGatewayVersion!({
+      this.withClaimHeartbeat(claim, async (signal) => {
+        const placementReceipt = await this.queue.gatewayVersionPlacement(claim);
+        await compute.cleanupGatewayVersion!({
           namespaceId: claim.namespaceId,
           checkId: claim.idempotencyKey,
           signal,
           recordCreation,
+          ...(placementReceipt === undefined ? {} : { placementReceipt }),
           ...(creationReceipt === undefined ? {} : { creationReceipt }),
-        }),
-      );
+        });
+      });
     const authorize = async (
       unit: PlatformUnitOfWork,
       queue: Pick<PostgresWorkQueue, keyof PostgresWorkQueue>,
@@ -4547,11 +4549,11 @@ export class ControllerWorker {
             imageDigest: claim.gatewayImageDigest,
             signal,
             recordCreation,
-            beginCreation: async () => {
+            beginCreation: async (placementReceipt) => {
               failureCode = "GATEWAY_VERSION_CREATE_AUTHORIZATION";
               await this.state.transactWithQueue(async (unit, queue) => {
                 await authorize(unit, queue);
-                await queue.startGatewayVersion(claim);
+                await queue.startGatewayVersion(claim, placementReceipt);
               }, this.queueOptions);
               started = true;
               failureCode = "GATEWAY_VERSION_MEASUREMENT_FAILED";

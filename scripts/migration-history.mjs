@@ -923,6 +923,22 @@ export async function migrateWithHistory(
     // Check before stopping writers, while the old controller can still retire affected
     // records. The SQL migrations repeat these checks atomically on apply.
     if (checkOnly) {
+      const placementIndex = manifest.entries.findIndex(
+        ({ tag }) => tag === "0167_gateway_version_placements",
+      );
+      if (installedCount === placementIndex) {
+        // Only the immediate predecessor can contain the old inspection intent. Earlier
+        // schemas do not have its columns. Reuse the exact guard, without locking writers.
+        const guard = migrations[placementIndex]?.sql[1];
+        if (!guard) {
+          refuse("the Gateway placement migration has no cleanup guard");
+        }
+        await requireMigrationReady(client, guard, {
+          code: "MIGRATION_GATEWAY_INSPECTION_PENDING",
+          message:
+            "Settle outstanding Gateway inspection cleanup on its original placement before upgrading.",
+        });
+      }
       await checkMigration0095(client, installedCount, migrations.length);
       // Standalone credential delivery first appears in migration 0088.
       if (installedCount >= 88 && needsCredentialBindingUpgrade) {

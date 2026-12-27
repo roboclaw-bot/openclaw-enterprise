@@ -720,7 +720,7 @@ Deleting the revision removes its verifier.
 
 ### `controller_work`
 
-Queues and tracks controller work for Namespace and Agent lifecycle changes, Agent provisioning, version deployments and pre-Agent Gateway package checks.
+Queues lifecycle changes, provisioning, deployments and pre-Agent version checks.
 
 - `work_kind`
 - `backup_version`
@@ -748,11 +748,15 @@ Queues and tracks controller work for Namespace and Agent lifecycle changes, Age
 - `created_at`
 - `updated_at`
 
+### `gateway_version_placements`
+
+- `work_id`: version check in `controller_work`.
+- `receipt`: immutable, opaque Compute placement.
+
 ### `agent_provisioning_work`
 
-Records one Agent provisioning request and its progress. Each row belongs to a
-`controller_work` row with `work_kind = 'provisioning'`. See the
-[Agent provisioning flow](../../flows/agent-provisioning.md).
+Tracks each [provisioning request](../../flows/agent-provisioning.md) for its
+`controller_work` row with `work_kind = 'provisioning'`.
 
 - `work_id`
 - `namespace_id`

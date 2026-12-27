@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -108,6 +108,128 @@ const createScopedController = provisionScopedController as (
   tenantRole: string;
 }>;
 const revisionContext: (candidate: AgentRevision) => RevisionContext = fixtureRevisionContext;
+
+test(
+  "Gateway version cleanup refuses an absent or replaced physical Namespace",
+  { ...requiresKubernetes, timeout: 180_000 },
+  async (context) => {
+    await assertKubernetesFixtureAvailable();
+    assert.ok(fixtureImage);
+    const installationId = `ins_${randomUUID()}`;
+    const platformNamespace = `oce-version-${hash(installationId)}`;
+    await kubectl("create", "namespace", platformNamespace);
+    context.after(() =>
+      kubectl("delete", "namespace", platformNamespace, "--ignore-not-found", "--wait=false"),
+    );
+    const controller = await createScopedController(context, installationId, platformNamespace);
+    const { driver, kubernetesNamespaceName } = await createDriver({
+      authentication: controller.authentication,
+    });
+    const owner = namespace("version-cleanup");
+    const tenant = kubernetesNamespaceName(owner.id);
+    context.after(() =>
+      kubectl("delete", "namespace", tenant, "--ignore-not-found", "--wait=false"),
+    );
+    const prepare = async () => {
+      const pending = await driver.ensureNamespace(owner);
+      assert.equal(pending.namespaceReady, false);
+      assert.equal(pending.failure, undefined);
+      await kubectl(
+        "create",
+        "rolebinding",
+        controller.account,
+        "-n",
+        tenant,
+        `--clusterrole=${controller.tenantRole}`,
+        `--serviceaccount=${platformNamespace}:${controller.account}`,
+      );
+      await waitFor(
+        "version cleanup tenant infrastructure",
+        async () => (await driver.ensureNamespace(owner)).namespaceReady || undefined,
+      );
+      return (await resource("namespace", tenant)).metadata.uid;
+    };
+    const original = await prepare();
+    const cluster = (await resource("namespace", "kube-system")).metadata.uid;
+    const receipt = createHash("sha256")
+      .update(JSON.stringify(["gateway-version-v1", cluster, tenant, original]))
+      .digest("hex");
+    const checkId = "ivc_" + createHash("sha256").update(randomUUID()).digest("hex");
+    const name = "version-" + checkId.slice(4, 44);
+    const directory = await mkdtemp(join(tmpdir(), "oce-version-placement-"));
+    context.after(() => rm(directory, { recursive: true, force: true }));
+    const file = join(directory, "fixture.json");
+    // Use a real UID but no running Pod. This test exercises the Driver's
+    // cleanup of an observed Job, not the creation or execution of an inspection.
+    await writeFile(
+      file,
+      JSON.stringify({
+        apiVersion: "batch/v1",
+        kind: "Job",
+        metadata: {
+          namespace: tenant,
+          name,
+          labels: {
+            "openclaw.dev/version-check": name,
+            "openclaw.dev/namespace": owner.id,
+            "openclaw.dev/network-profile": "version-inspection",
+          },
+          annotations: { "openclaw.dev/version-check": checkId },
+        },
+        spec: {
+          suspend: true,
+          template: {
+            spec: {
+              restartPolicy: "Never",
+              automountServiceAccountToken: false,
+              securityContext: { runAsNonRoot: true, seccompProfile: { type: "RuntimeDefault" } },
+              containers: [
+                {
+                  name: "fixture",
+                  image: fixtureImage,
+                  securityContext: {
+                    allowPrivilegeEscalation: false,
+                    capabilities: { drop: ["ALL"] },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    const uid = JSON.parse(await kubectl("create", "-f", file, "-o", "json")).metadata.uid;
+    assert.ok(typeof uid === "string" && uid.length > 0);
+    const input = {
+      namespaceId: owner.id,
+      checkId,
+      signal: context.signal,
+      creationReceipt: uid,
+      recordCreation: async (seen: string | null) => {
+        assert.equal(seen, uid);
+      },
+    };
+    const unavailable = /Cannot verify the original Gateway inspection placement/u;
+    // An upgrade cannot invent placement for an outstanding legacy check.
+    await assert.rejects(driver.cleanupGatewayVersion(input), unavailable);
+    assert.equal((await resource("job", name, tenant)).metadata.uid, uid);
+    await driver.cleanupGatewayVersion({ ...input, placementReceipt: receipt });
+    assert.equal(await missing("job", name, tenant), true);
+    // A crash after deletion but before settlement forces another cleanup.
+    // Neither an absent Namespace nor its empty namesake proves that completion.
+    await kubectl("delete", "namespace", tenant, "--wait=true", "--timeout=90s");
+    await assert.rejects(
+      driver.cleanupGatewayVersion({ ...input, placementReceipt: receipt }),
+      unavailable,
+    );
+    assert.notEqual(await prepare(), original);
+    await assert.rejects(
+      driver.cleanupGatewayVersion({ ...input, placementReceipt: receipt }),
+      unavailable,
+    );
+  },
+);
 
 test(
   "real Kubernetes Compute Driver owns isolated Agent gateways, identities, revisions, and deletion",

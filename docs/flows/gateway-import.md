@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/f202d197-68bc-455e-938c-bb2d5b3389ed
+last_updated_session: authoring-run/33467500-7736-4c5a-ba0b-9635105a9cb2
 ---
 
 # Gateway backup check and credential preparation flow
@@ -242,19 +242,20 @@ to 4 MiB and 15 seconds. A same-origin token challenge is allowed, not redirects
 pull secrets or cross-origin authentication. Compute checks the OCI or Docker
 platform manifest against the configured digest. Reject indexes and missing
 evidence. The Pod must report the manifest or its verified config digest.
-After read-only preflight, the worker reauthorizes and records intent immediately
-before CREATE. HTTP 401 establishes non-creation. For HTTP 403 or 422, Compute
-requires a Kubernetes failure Status with the same code and the corresponding
-reason (`Forbidden` or `Invalid`). It parses at most 64 KiB of response text.
-Malformed or conflicting responses do not establish non-creation. Compute records
-confirmed non-creation or the created Job's UID under the lease. A known pre-create refusal
-releases the slot. An uncertain CREATE retains reconciliation responsibility:
-one absent read cannot establish its outcome. There is no automatic Job TTL
-that could remove this evidence before the worker observes it. Recovery of
-a started attempt is cleanup-only, including after its last permitted attempt.
-The worker deletes the Job by UID and waits for its Pods to disappear before
-saving the version. A lost claim leaves cleanup for recovery. Expiry or a
-revoked grant prevents measurement but does not cancel cleanup responsibility.
+Before CREATE, the worker reauthorizes and atomically records intent and Compute's
+placement receipt ([0167](../../migrations/0167_gateway_version_placements.sql)).
+Compute hashes the `kube-system` UID and tenant Namespace name and UID. It checks
+placement before gate release, before deletion and after cleanup readback. Drift,
+missing evidence or an unavailable Namespace leaves cleanup pending, even with
+a Job UID. Settle legacy inspections on their original target before upgrading.
+A deferred constraint prevents unbound dispatch.
+
+HTTP 401 confirms rejection. HTTP 403/422 needs a matching Kubernetes failure
+Status and reason (`Forbidden`/`Invalid`) within 64 KiB. Under the lease,
+record confirmed non-creation or the Job UID. Absent readback does not settle
+an uncertain submission. Jobs have no automatic TTL. Recovery never runs a
+started check again. Delete by UID and verify Pod removal before settlement;
+lease loss, expiry or revocation does not cancel cleanup.
 Only a completed, unexpired check with current authority and the same image
 can produce a CLI match. No Agent, Configuration or Source is created.
 
@@ -285,6 +286,8 @@ retains the initial refusal in `reasonCode` if measurement failed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 15:02: Bind inspection cleanup to the original target (authoring-run/33467500-7736-4c5a-ba0b-9635105a9cb2 - 41301b1df58b95ba092ca849199b10541830c221)
 
 - 2026-12-27 14:03: Report version failures and occupied checks without disclosing other requests (authoring-run/f202d197-68bc-455e-938c-bb2d5b3389ed - 169d6af58a90b80eb23f62b03dbdacac6699d905)
 

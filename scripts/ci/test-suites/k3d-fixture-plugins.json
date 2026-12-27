@@ -43,6 +43,7 @@
     {
       "path": "tests/integration/kubernetes-compute-driver-real.test.ts",
       "expectedTests": [
+        "Gateway version cleanup refuses an absent or replaced physical Namespace",
         "real Kubernetes Compute Driver owns isolated Agent gateways, identities, revisions, and deletion"
       ],
       "ownership": {
