@@ -70,15 +70,33 @@ function profile(name, port, sourceSetting) {
   };
 }
 
-function node(who, args, input) {
+// The overlay contains only fixture-owned leaves, never archive or host input.
+function authorSettings(file, settings) {
+  const config = json(file);
+  function apply(target, fields) {
+    assert.ok(target && typeof target === "object" && !Array.isArray(target));
+    for (const [key, value] of Object.entries(fields)) {
+      if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+        apply((target[key] ??= {}), value);
+      } else {
+        target[key] = value;
+      }
+    }
+  }
+  apply(config, settings);
+  const pending = file + ".fixture-tmp";
+  save(pending, config);
+  fs.renameSync(pending, file);
+}
+
+function node(who, args) {
   try {
     return execFileSync(process.execPath, args, {
       cwd: who.env.HOME,
       env: who.env,
       timeout: 90000,
-      input,
       killSignal: "SIGKILL",
-      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"],
+      stdio: ["ignore", "pipe", "ignore"],
       maxBuffer: 2 << 20,
       encoding: "utf8",
     });
@@ -119,7 +137,14 @@ function setupGateway(who, role) {
     assert.ok(fs.statSync(dir).isDirectory());
   }
   failedAt = role + "-settings";
-  node(who, [launcher, "config", "patch", "--stdin"], JSON.stringify(who.settings));
+  authorSettings(who.config, who.settings);
+  failedAt = role + "-settings-validate";
+  const validation = JSON.parse(cli(who, "config", "validate", "--json"));
+  assert.equal(validation.valid, true);
+  assert.equal(validation.path, who.config);
+  failedAt = role + "-settings-readback";
+  assert.equal(JSON.parse(cli(who, "config", "get", "gateway.bind", "--json")), "loopback");
+  assert.equal(JSON.parse(cli(who, "config", "get", "gateway.port", "--json")), who.port);
 }
 
 const rpc = (who, method, params = {}) =>

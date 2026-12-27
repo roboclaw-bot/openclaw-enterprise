@@ -38,8 +38,10 @@ relies on disposal of its VM.
 
 - **Source and archive:** Stock `setup --baseline` creates the source config,
   workspace and session directory from empty state. The probe checks the setup
-  receipt before it adds synthetic settings with `config patch --stdin`. A
-  standalone loopback Gateway creates two sessions.
+  receipt, then adds only its settings to the generated JSON in private memory-backed
+  storage. It keeps the generated agent roster and unrelated defaults. The stock CLI
+  validates the config and reads back the bind mode and port before launch.
+  The standalone loopback Gateway creates two sessions.
   The probe injects two and three distinct assistant text messages with no
   model call. A workspace document, non-default setting and random Gateway
   authentication token identify this fixture. The probe verifies that the
@@ -54,9 +56,10 @@ relies on disposal of its VM.
   Unexpected rows, forks, extra pages, non-text
   content, missing events or listed artifacts fail the check.
 - **Destination:** The probe repeats baseline setup at the final destination
-  path, before starting a fresh Gateway and client to create their own
-  identity and SQLite binding. The SDK writes new entries under the same
-  opaque local keys, preserving the selected session IDs, entry IDs, parent links,
+  path. It applies and checks the destination settings the same way, then starts
+  a fresh Gateway and client to create their own identity and SQLite binding.
+  The SDK writes new entries under the same opaque local keys, preserving the
+  selected session IDs, entry IDs, parent links,
   roles, text, and message and event times. No source database, settings or
   client credential file is copied there. Imported labels, model attribution,
   usage data and source routing or authority are not part of this projection.

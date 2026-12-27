@@ -54,12 +54,30 @@ function measure(pin) {
   return pkg.version;
 }
 
-function invoke(args, { timeout = 90000, input } = {}) {
+// The overlay contains only fixture-owned leaves, never archive or host input.
+function authorSettings(file, settings) {
+  const config = read(file);
+  function apply(target, fields) {
+    assert.ok(target && typeof target === "object" && !Array.isArray(target));
+    for (const [key, value] of Object.entries(fields)) {
+      if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+        apply((target[key] ??= {}), value);
+      } else {
+        target[key] = value;
+      }
+    }
+  }
+  apply(config, settings);
+  const pending = file + ".fixture-tmp";
+  write(pending, config);
+  fs.renameSync(pending, file);
+}
+
+function invoke(args, { timeout = 90000 } = {}) {
   return execFileSync(process.execPath, [cli, ...args], {
     cwd: env.HOME,
     env,
-    input,
-    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"],
+    stdio: ["ignore", "pipe", "ignore"],
     encoding: "utf8",
     maxBuffer: 2 * 1024 * 1024,
     timeout,
@@ -186,7 +204,17 @@ async function main() {
       plugins: { enabled: false },
       cron: { enabled: false },
     };
-    invoke(["config", "patch", "--stdin"], { input: JSON.stringify(settings) });
+    authorSettings(result.configPath, settings);
+    detail = "source-settings-validate";
+    const validation = JSON.parse(invoke(["config", "validate", "--json"]));
+    assert.equal(validation.valid, true);
+    assert.equal(validation.path, result.configPath);
+    detail = "source-settings-readback";
+    assert.equal(JSON.parse(invoke(["config", "get", "gateway.bind", "--json"])), "loopback");
+    assert.equal(
+      JSON.parse(invoke(["config", "get", "gateway.port", "--json"])),
+      settings.gateway.port,
+    );
     detail = undefined;
     await startAndStopSource();
     assert.ok(fs.statSync(state + "/state/openclaw.sqlite").size > 0);
