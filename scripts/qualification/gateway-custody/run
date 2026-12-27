@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# One hosted measurement, no candidate controller or migration admission changes.
+set -Eeuo pipefail
+umask 077
+exec 2>/dev/null
+stage=environment
+finish(){ rc=$?; if (( rc )); then printf 'Catalog: failed stage=%s\n' "$stage"; fi; }
+trap finish EXIT
+printf 'Catalog: stage=environment\n'
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 &&
+   ${GITHUB_REPOSITORY:-} == roboclaw-bot/openclaw-enterprise && ${GITHUB_ACTOR:-} == roboclaw-bot && ${GITHUB_EVENT_NAME:-} == push &&
+   ${GITHUB_REF:-} == refs/heads/validation/gateway-import-check && ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]*$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[1-9][0-9]*$ &&
+   ${CATALOG_START:-} =~ ^[0-9]+$ && -z ${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${KUBECONFIG:-}${OCC_SERVICE_KEY_FILE:-}${OCC_TEST_DATABASE_URL:-} ]]
+export CATALOG_PROJECT="oce-catalog-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+export CATALOG_ROOT="${RUNNER_TEMP:?}/$CATALOG_PROJECT"
+export CATALOG_SRC="$GITHUB_WORKSPACE/measurement"
+validation="$GITHUB_WORKSPACE/validation"
+release="$GITHUB_WORKSPACE/release"
+export OCC_DEVELOPMENT_STATE_DIRECTORY="$RUNNER_TEMP/disposable-state"
+candidate=169d6af58a90b80eb23f62b03dbdacac6699d905
+[[ $(git -C "$validation" rev-parse HEAD) == "$GITHUB_SHA" && $(git -C "$release" rev-parse HEAD) == 433db8334ceb6f1c23b4d0ababe67899fcb76112 ]]
+[[ $(realpath -e "$RUNNER_TEMP") == "$RUNNER_TEMP" ]]
+if [[ $1 == prepare ]]; then
+  mkdir -m 700 "$CATALOG_ROOT"
+  printf '%s\n' "$CATALOG_PROJECT" >"$CATALOG_ROOT/owner"
+fi
+if [[ $1 == cleanup && ! -e $CATALOG_ROOT ]]; then exit 0; fi
+[[ -O $CATALOG_ROOT && $(stat -c %a "$CATALOG_ROOT") == 700 && $(realpath -e "$CATALOG_ROOT") == "$CATALOG_ROOT" && $(cat "$CATALOG_ROOT/owner") == "$CATALOG_PROJECT" ]]
+invoke(){
+   env -i PATH="$PATH" HOME="$CATALOG_ROOT" TMPDIR="$CATALOG_ROOT/tmp" \
+     CATALOG_SRC="$CATALOG_SRC" CATALOG_PROJECT="$CATALOG_PROJECT" CATALOG_ROOT="$CATALOG_ROOT" CATALOG_RELEASE="$release" \
+     CATALOG_START="$CATALOG_START" OCC_DEVELOPMENT_STATE_DIRECTORY="$OCC_DEVELOPMENT_STATE_DIRECTORY" \
+     node "$validation/scripts/qualification/gateway-custody/matrix.mjs" "$1" | \
+     grep --line-buffered -E '^(Custody: (stage=[a-z0-9-]{1,40}|failed stage=[a-z0-9-]{1,40}|exact tree and test bodies verified|(custody|rollback) (selected=[0-9,-]+ passed=([0-9,-]+|none) batch=(pass|unqualified)|failed-prefix=[0-9]{1,3}|verified=([0-9,-]+|none) missing=([0-9,-]+|none))|category=(module|permission|connection|assertion|storage|timeout))|Catalog: (owned (Pod|namespace) absent|namespace (absent|not claimed)|stage=pod-delete-incomplete))$'
+}
+case "$1" in
+ prepare)
+   stage=immutable-source
+   git -C "$validation" merge-base --is-ancestor "$candidate" "$GITHUB_SHA"
+   git -C "$validation" worktree add --quiet --detach "$CATALOG_SRC" "$candidate"
+   [[ $(git -C "$CATALOG_SRC" rev-parse 'HEAD^{tree}') == fc2413948cdec4e9bc66e4e8aa842637e034aed5 &&
+      $(git -C "$CATALOG_SRC" rev-parse HEAD:migrations) == c1f7d47476f50fdfcaca6fbb3db159aa3910a35f &&
+      $(git -C "$CATALOG_SRC" rev-parse HEAD:tests/fixtures/migrations/provider-completed) == 619f5f8d680d2db3553c5a7db188c9f9baae8fed ]]
+   stage=frozen-dependencies
+   sum=81350b07e53c9538a02f1f2303b4290fa2d7be04e56e2a970c4cc4b417dc761de196edabd49d55c7dc9580db81007c44143e4e3d7e462b3000d23c255122d065
+   [[ $(jq -er .packageManager "$CATALOG_SRC/package.json") == "pnpm@11.15.1+sha512.$sum" ]]
+   curl -q --fail --silent --proto '=https' --tlsv1.2 --max-time 70 https://registry.npmjs.org/pnpm/-/pnpm-11.15.1.tgz -o "$CATALOG_ROOT/pnpm.tgz"
+   printf '%s  %s\n' "$sum" "$CATALOG_ROOT/pnpm.tgz" | sha512sum --check --status
+   tar -xzf "$CATALOG_ROOT/pnpm.tgz" -C "$CATALOG_ROOT" --no-same-owner
+   mkdir -m 700 "$CATALOG_ROOT/bin" "$CATALOG_ROOT/tmp"
+   ln -s "$CATALOG_ROOT/package/$(jq -er .bin.pnpm "$CATALOG_ROOT/package/package.json")" "$CATALOG_ROOT/bin/pnpm"
+   export PATH="$CATALOG_ROOT/bin:$PATH"
+   cd "$CATALOG_SRC"; [[ $(pnpm --version) == 11.15.1 ]]
+   pnpm install --frozen-lockfile --ignore-scripts --store-dir "$CATALOG_ROOT/store" >/dev/null
+   stage=input-validation
+   invoke inputs
+   printf 'Catalog: frozen candidate dependencies verified\n'
+   ;;
+ prove)
+   stage=matrix-proof
+   invoke prove
+   ;;
+ cleanup)
+   stage=pod-namespace-teardown
+   invoke cleanup
+   rm -rf -- "$CATALOG_ROOT"
+   ;;
+ *) exit 2;;
+esac
