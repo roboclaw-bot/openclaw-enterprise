@@ -1,0 +1,76 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateway-older-archive
+spec:
+  podSelector:
+    matchLabels:
+      app: gateway-older-archive
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: gateway-older-archive
+  labels:
+    app: gateway-older-archive
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 600
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  nodeSelector:
+    kubernetes.io/arch: amd64
+    kubernetes.io/os: linux
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile: { type: RuntimeDefault }
+  initContainers:
+    - name: producer
+      image: ghcr.io/openclaw/openclaw-enterprise-runtime@sha256:e714827960c28f1db775968baf23bfc235591cdb96644bc7823a1ef7ab74a273
+      imagePullPolicy: Never
+      command: [node, /fixture/fixture.mjs, produce]
+      env: &scope
+        - name: FIXTURE_POD
+          valueFrom: { fieldRef: { fieldPath: metadata.name } }
+      securityContext: &locked
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities: { drop: [ALL] }
+      resources: &limits
+        requests: { cpu: 200m, memory: 384Mi }
+        limits: { cpu: "2", memory: 3Gi }
+      volumeMounts:
+        - { name: script, mountPath: /fixture, readOnly: true }
+        - { name: handoff, mountPath: /handoff }
+        - { name: source, mountPath: /work }
+        - { name: source-tmp, mountPath: /tmp }
+  containers:
+    - name: target
+      image: ghcr.io/openclaw/openclaw-enterprise-runtime@sha256:aae3146cc19ef16dc153ab5e1a6ede8790ccd0c1460d55047023ae07c4ea6c12
+      imagePullPolicy: Never
+      command: [node, /fixture/fixture.mjs, verify]
+      env: *scope
+      securityContext: *locked
+      resources: *limits
+      volumeMounts:
+        - { name: script, mountPath: /fixture, readOnly: true }
+        - { name: handoff, mountPath: /handoff, readOnly: true }
+        - { name: target, mountPath: /work }
+        - { name: target-tmp, mountPath: /tmp }
+  volumes:
+    - name: script
+      configMap: { name: gateway-older-archive }
+    - name: handoff
+      emptyDir: { medium: Memory, sizeLimit: 256Mi }
+    - name: source
+      emptyDir: { medium: Memory, sizeLimit: 512Mi }
+    - name: target
+      emptyDir: { medium: Memory, sizeLimit: 512Mi }
+    - name: source-tmp
+      emptyDir: { medium: Memory, sizeLimit: 128Mi }
+    - name: target-tmp
+      emptyDir: { medium: Memory, sizeLimit: 128Mi }
