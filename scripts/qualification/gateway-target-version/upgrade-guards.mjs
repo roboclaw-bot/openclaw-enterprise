@@ -5,10 +5,10 @@ import { spawnSync } from "node:child_process";
 import { checkout, candidate, env, root, exec, git } from "./context.mjs";
 
 const previous = "a09d1a85386e8373e11a93bb016aad3713b892fc",
-  next = "ddd32df8452c3747059ebc31fbe03d06de24ced7";
+  next = "605eecef23f0bc878805a1beadb522f21e2e65b7";
 const changed = "7c0c1e79b3b6ba40f2e0f92f1352f0608cc91585";
 const previousTree = "4d5c06e86bc42f43b2bbcf132c3b94e3e7f55835",
-  nextTree = "346ef565f28b9eb02c8f6c923174452005093b0e";
+  nextTree = "671bbf1c9250a7cf579f9e963a6e3bfd26214766";
 const blobs = {
   "tests/fixtures/gateway-platform-manifest.ts": "ca69d3d7baae3e26cbac49d432feb15606b1d174",
   "tests/integration/production-upgrade-command.test.ts":
@@ -87,7 +87,8 @@ export function upgradeGuard(phase, mark) {
     tmp = join(home, "tmp");
   mark("guard-inputs");
   assert.equal(candidate, next);
-  assert.equal(git(checkout, "rev-parse", next + "^"), changed);
+  assert.equal(git(checkout, "rev-parse", next + "^"), "ddd32df8452c3747059ebc31fbe03d06de24ced7");
+  assert.equal(git(checkout, "rev-parse", next + "^1^1"), changed);
   assert.equal(git(checkout, "rev-parse", changed + "^"), previous);
   git(checkout, "merge-base", "--is-ancestor", rev, env.GITHUB_SHA);
   for (const p of [

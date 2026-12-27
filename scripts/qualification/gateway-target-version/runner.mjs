@@ -64,9 +64,10 @@ function inputs() {
     assert.equal(git(dir, "rev-parse", "HEAD^{tree}"), tree);
     cleanImageSource(dir);
   }
-  assert.equal(git(src, "rev-parse", "HEAD^"), "7c0c1e79b3b6ba40f2e0f92f1352f0608cc91585");
-  assert.equal(git(src, "rev-parse", "HEAD^2"), "364126c3dab8bb2e9c6ee19877822ae1df2e0722");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1"), "a09d1a85386e8373e11a93bb016aad3713b892fc");
+  assert.equal(git(src, "rev-parse", "HEAD^"), "ddd32df8452c3747059ebc31fbe03d06de24ced7");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1"), "7c0c1e79b3b6ba40f2e0f92f1352f0608cc91585");
+  assert.equal(git(src, "rev-parse", "HEAD^1^2"), "364126c3dab8bb2e9c6ee19877822ae1df2e0722");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1^1"), "a09d1a85386e8373e11a93bb016aad3713b892fc");
   for (const [path, blob] of Object.entries({
     "apps/controller/src/drivers/compute/kubernetes/gateway-version-image.ts":
       "5015689d166a718d5539b7efc31afb856703c1c4",
@@ -75,6 +76,9 @@ function inputs() {
     "internal/occdev/registry_k3d.go": "de174620c5cca4f672742c36108448d1b69f6322",
     "tests/helpers/gateway-import-version.ts": env.HELPER_BLOB,
     "deploy/helm/openclaw-enterprise": env.CHART_TREE,
+    migrations: "c1f7d47476f50fdfcaca6fbb3db159aa3910a35f",
+    "migrations/meta/_canonical-history.json": "b9197b7e1634579a25aecca4a2224043b060719d",
+    "scripts/migration-history.mjs": "a8c3f347f47c143d50120848c79ff5bdc00f7a8c",
     "migrations/0166_gateway_version_checks.sql": "15366291522c614773a3ec79a87a6482beda72f3",
     "migrations/meta/_journal.json": "2ab1180240968fef1a1f36282b62998b7898d3b5",
   })) {

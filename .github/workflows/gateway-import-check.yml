@@ -1,4 +1,4 @@
-name: In-cluster PostgreSQL 18.6 migration catalog measurement
+name: Shipping Gateway target-version check
 
 on:
   push:
@@ -12,29 +12,25 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      # Publication receipt: openclaw/openclaw-enterprise run 50947169532, attempt 1.
-      RELEASE_SHA: 433db8334ceb6f1c23b4d0ababe67899fcb76112
-      OCC_DEVELOPMENT_CONTROLLER_IMAGE: ghcr.io/openclaw/openclaw-enterprise-controller@sha256:c1128b5b703869352842d7204c80ce3363079706a512b6af5051a4a7459a907d
-      OCC_KUBERNETES_RUNTIME_IMAGE: ghcr.io/openclaw/openclaw-enterprise-runtime@sha256:cc86cb57551c4ab3a0c9ac18967950f716af84a6700a5f6a867f53c4b5d163b2
+      CANDIDATE: 605eecef23f0bc878805a1beadb522f21e2e65b7
+      CANDIDATE_TREE: 671bbf1c9250a7cf579f9e963a6e3bfd26214766
+      HELPER_BLOB: 3c1dc9356239f2e175d077821f3e3179a8259a64
+      CHART_TREE: 84d39f586a27ed01e6c70042d20bae2f3a1f846c
+      BASELINE: 9b1d94e1eacfae39df8fc8f9e573520e27f31a72
       OCC_DEVELOPMENT_CONTROL_PLANE: kubernetes
       OCC_DEVELOPMENT_COMPUTE_DRIVER: kubernetes
-      OCC_DEVELOPMENT_CONTAINER_ENGINE: docker
       OCC_DEVELOPMENT_SANDBOX_DRIVER: openshell
+      OCC_DEVELOPMENT_CONTAINER_ENGINE: docker
+      PROOF_PUBLISHED_RUNTIME: ghcr.io/openclaw/openclaw-enterprise-runtime@sha256:cc86cb57551c4ab3a0c9ac18967950f716af84a6700a5f6a867f53c4b5d163b2
     steps:
       - name: Start job budget
-        run: echo "CATALOG_START=$(date +%s)" >> "$GITHUB_ENV"
+        run: echo "PROOF_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 32
+          fetch-depth: 0
           path: validation
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: openclaw/openclaw-enterprise
-          ref: ${{ env.RELEASE_SHA }}
-          persist-credentials: false
-          path: release
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24.22.1"
@@ -43,62 +39,50 @@ jobs:
         with:
           go-version-file: validation/go.mod
           cache: false
-      - name: Prepare the release CLI and stack tools
-        id: release_inputs
-        run: |
-          set -euo pipefail
-          test "$(git -C release rev-parse HEAD)" = "$RELEASE_SHA"
-          (cd release && go build -trimpath -o bin/occ ./cmd/occ && bash scripts/ci/setup-tools.sh k3d) >/dev/null 2>&1
-          echo "OCC_DEVELOPMENT_STATE_DIRECTORY=$RUNNER_TEMP/disposable-state" >> "$GITHUB_ENV"
-      - name: Verify immutable migration inputs and prepare frozen Drizzle
-        timeout-minutes: 5
-        run: bash validation/scripts/qualification/gateway-catalog/run prepare
-      - name: Verify published controller and runtime
-        id: images
-        run: |
-          set -euo pipefail
-          for image in "$OCC_DEVELOPMENT_CONTROLLER_IMAGE" "$OCC_KUBERNETES_RUNTIME_IMAGE"; do
-            docker pull --quiet "$image" >/dev/null 2>&1
-            test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$RELEASE_SHA"
-          done
-          core=8ed97a8df5fed1fa52fe6684302fe71728d0d2fe
-          test "$(jq -r .commit release/deploy/runtime/openclaw-source.json)" = "$core"
-          test "$(docker image inspect -f '{{index .Config.Labels "org.openclaw.image.revision"}}' "$OCC_KUBERNETES_RUNTIME_IMAGE")" = "$core"
-          echo "Catalog: release image provenance verified"
-      - name: Start the published loopback OpenShell stack
-        working-directory: release
-        timeout-minutes: 10
-        run: |
-          set -euo pipefail
-          umask 077
-          sudo modprobe --all iptable_nat iptable_filter iptable_mangle br_netfilter
-          if ! ./bin/occ dev up >/dev/null 2>&1; then echo "Catalog: release dev up failed"; exit 1; fi
-          if ! ./bin/occ dev check >/dev/null 2>&1; then echo "Catalog: release dev check failed"; exit 1; fi
-          echo "Catalog: release occ dev check passed"
-      - name: Measure native catalogs and restored completions and prefix continuations
-        run: |
-          set -euo pipefail
-          budget=$((CATALOG_START + 1445 - $(date +%s)))
-          (( budget > 0 )) || { echo "Catalog: qualification budget exhausted"; exit 1; }
-          timeout --kill-after=5s "${budget}s" bash validation/scripts/qualification/gateway-catalog/run measure
-      - name: Remove and verify the owned Pod and namespace
-        if: always()
-        timeout-minutes: 2
-        run: bash validation/scripts/qualification/gateway-catalog/run cleanup
-      - name: Stop the stock OpenShell stack
-        if: always() && env.OCC_DEVELOPMENT_STATE_DIRECTORY != ''
+      - name: Pin inputs and prepare k3d tools
+        run: bash validation/scripts/qualification/gateway-target-version/run inputs
+      - name: Build candidate CLIs and controller; resolve immutable images
+        run: bash validation/scripts/qualification/gateway-target-version/run images
+      - name: Start and check the standalone OpenShell Installation
+        id: cluster
+        run: bash validation/scripts/qualification/gateway-target-version/run up
+      - name: Verify live workloads, inline manifest, migration and stock target
+        id: ready
+        run: bash validation/scripts/qualification/gateway-target-version/run attest
+      - name: Compare feature-absent CLI and equal-version candidate
+        run: bash validation/scripts/qualification/gateway-target-version/run equal
+      - name: Recreate older archive and exercise shipping mismatch
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run older
+      - name: Runtime plan guard in offline fixture — before
+        if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run guard-plan-before
+      - name: Runtime plan guard in offline fixture — after
+        if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run guard-plan-after
+      - name: Production image guard in offline fixture — before
+        if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run guard-image-before
+      - name: Production image guard in offline fixture — after
+        if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run guard-image-after
+      - name: Prepare pinned SDK overlays and one frozen dependency graph
+        id: wire
+        if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run sdk-inputs
+      - name: SDK wire rejection receipts — before
+        if: ${{ !cancelled() && steps.wire.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run sdk-before
+      - name: SDK wire rejection receipts — after
+        if: ${{ !cancelled() && steps.wire.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run sdk-after
+      - name: Offline manifest bytes without registry fallback — before
+        if: ${{ !cancelled() && steps.wire.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run manifest-before
+      - name: Offline manifest bytes without registry fallback — after
+        if: ${{ !cancelled() && steps.wire.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run manifest-after
+      - name: Tear down owned resources and erase private fixtures
+        if: ${{ always() && env.PROOF_START != '' }}
         timeout-minutes: 3
-        working-directory: release
-        run: |
-          set -euo pipefail
-          state="$OCC_DEVELOPMENT_STATE_DIRECTORY"
-          if test -f "$state/state.json"; then
-            cluster=$(jq -er --arg repo "$GITHUB_WORKSPACE/release" 'select(.version==3 and .repository==$repo and .deploymentMode=="k3d" and .containerEngine=="docker" and .sandboxDriver=="openshell") | .cluster | select(test("^occ-dev-[a-z0-9]{10}$"))' "$state/state.json")
-            ./bin/occ dev down >/dev/null 2>&1
-            containers=$(docker ps -aq --filter "label=k3d.cluster=$cluster")
-            networks=$(docker network ls -q --filter "name=^k3d-$cluster$")
-            test -z "$containers$networks" && test ! -e "$state"
-            echo "Catalog: occ dev down completed"
-          else
-            echo "Catalog: no recorded release stack"
-          fi
+        run: bash validation/scripts/qualification/gateway-target-version/run down
