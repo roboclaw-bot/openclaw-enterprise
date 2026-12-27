@@ -18,11 +18,11 @@ if [[ ! -e $root && ( $1 == cleanup || $1 == down ) ]];then echo 'Verifier: no o
 d="$validation/scripts/qualification/gateway-verifier-cache"
 if [[ $1 == prepare ]];then
   stage=exact-inputs
-  new=d8c9ea755b4e46cad1ecf48365f48dac8dbbf463;old=9a9241a586b934800c1797d14797c330368573de
-  [[ $(git -C "$validation" show -s --format=%P HEAD) == "cec0583a25f296e35506d6d962c3e1ad7a148b0e $new" &&
-     $(git -C "$validation" rev-parse "$new^") == 28a1795ebcddf39991b0e34d1ce46b23e19baf27 && $(git -C "$validation" rev-parse "$new~2") == "$old" ]]
+  new=fece19e4f8e8194341be01c6d31686c8feeaa430;old=9a9241a586b934800c1797d14797c330368573de
+  [[ $(git -C "$validation" show -s --format=%P HEAD) == "a76ff50f7597193fb416b072884a558a8c788472 $new" &&
+     $(git -C "$validation" rev-parse "$new^") == d8c9ea755b4e46cad1ecf48365f48dac8dbbf463 && $(git -C "$validation" rev-parse "$new~2") == 28a1795ebcddf39991b0e34d1ce46b23e19baf27 && $(git -C "$validation" rev-parse "$new~3") == "$old" ]]
   for tag in before after;do
-    if [[ $tag == before ]];then rev=$old;tree=e151964f4e7cb8b4c0d7730abdaa63e58578be32;blob=335d92c9077f81d04dc017b012b0a6bf338ebeb1;else rev=$new;tree=585027bd31509b934213b91d171b9589d6530bfd;blob=cbaef4aa3b08c4af459c3b4e22bc9eb306e8b6f5;fi
+    if [[ $tag == before ]];then rev=$old;tree=e151964f4e7cb8b4c0d7730abdaa63e58578be32;blob=335d92c9077f81d04dc017b012b0a6bf338ebeb1;else rev=$new;tree=6561f73fc2522cd90969c3cd4ab246a4e2559082;blob=cbaef4aa3b08c4af459c3b4e22bc9eb306e8b6f5;fi
     src="$root/$tag";git -C "$validation" worktree add --quiet --detach "$src" "$rev"
     [[ $(git -C "$src" rev-parse HEAD) == "$rev" && $(git -C "$src" rev-parse 'HEAD^{tree}') == "$tree" &&
        $(git -C "$src" hash-object tests/integration/dev-up-openshell-k3d-real.test.mjs) == "$blob" && -z $(git -C "$src" status --porcelain --untracked-files=all) ]]
@@ -30,7 +30,7 @@ if [[ $1 == prepare ]];then
     (cd "$src"; go build -buildvcs=true -trimpath -o "$root/occ-$tag" ./cmd/occ) >/dev/null
     info=$(go version -m "$root/occ-$tag");[[ $info == *"vcs.revision=$rev"* && $info == *"vcs.modified=false"* ]]
   done
-  [[ $(git -C "$root/after" hash-object tests/helpers/gateway-verifier-image.mjs) == c2d3ae445c6c6413a46e99aae60079aecf5532ca ]]
+  [[ $(git -C "$root/after" hash-object tests/helpers/gateway-verifier-image.mjs) == 0291de657ae1ce39182f59411bc2b45ad3603a1d ]]
   stage=stock-tools
   (cd "$release";go build -trimpath -o bin/occ ./cmd/occ && bash scripts/ci/setup-tools.sh k3d) >/dev/null
   command -v skopeo >/dev/null;command -v docker >/dev/null;command -v tar >/dev/null

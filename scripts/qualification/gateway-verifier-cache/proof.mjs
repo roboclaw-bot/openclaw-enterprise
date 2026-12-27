@@ -3,7 +3,8 @@ import fs from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
-import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as wait } from "node:timers/promises";
 const e = process.env,
@@ -311,14 +312,53 @@ function attest() {
     .filter((row) => row[0] === mirror);
   assert.equal(rows.length, 1);
   assert.equal(rows[0][2], child);
-  for (const digest of [child, config])
-    assert.equal(
-      sha(output("docker", [...ctr, "content", "get", digest], { encoding: null })),
-      digest,
-    );
+  const get = (digest) => {
+    const bytes = output("docker", [...ctr, "content", "get", digest], { encoding: null });
+    assert.equal(sha(bytes), digest);
+    return bytes;
+  };
+  const manifest = JSON.parse(get(child));
+  assert.equal(manifest.config.digest, config);
+  get(config);
+  const layers = [...new Set(manifest.layers.map((x) => x.digest))];
+  assert(layers.length > 0 && layers.length <= 256);
+  assert(layers.every((d) => /^sha256:[0-9a-f]{64}$/.test(d) && d !== config && d !== child));
   const cri = JSON.parse(docker("exec", n.Id, "crictl", "images", "-o", "json"));
   assert(cri.images.some((x) => x.id === config && x.repoDigests?.includes(mirror)));
-  return { s, node: n.Id, mirror, config };
+  return { s, node: n.Id, mirror, config, layers };
+}
+
+// Read metadata only, for the attested platform and its original layer descriptors.
+// Snapshot availability is not evidence that the registry's compressed blobs are present.
+function nodeContent(t, point) {
+  assert(["post-check", "pre-helper"].includes(point));
+  const ctr = ["exec", t.node, "ctr", "-n", "k8s.io"];
+  const needed = new Set([child, t.config, ...t.layers]);
+  const present = new Set(
+    lines(docker(...ctr, "content", "ls", "--quiet", ...[...needed].map((d) => "digest==" + d))),
+  );
+  assert([...present].every((d) => needed.has(d)));
+  assert(present.has(child) && present.has(t.config));
+  const count = t.layers.filter((d) => present.has(d)).length;
+  say(
+    point +
+      " layer-descriptors=" +
+      t.layers.length +
+      " present=" +
+      count +
+      " missing=" +
+      (t.layers.length - count),
+  );
+  const rows = docker(...ctr, "images", "check", "name==" + t.mirror)
+    .split("\n")
+    .map((l) => l.trim().split(/\s+/))
+    .filter((r) => r[0] === t.mirror);
+  assert.equal(rows.length, 1);
+  const [r] = rows;
+  assert.equal(r[2], child);
+  assert(["complete", "incomplete", "unavailable"].includes(r[3]));
+  assert(["true", "false"].includes(r.at(-1)));
+  say(point + " image-content=" + r[3] + " unpacked=" + r.at(-1));
 }
 function extractModules() {
   const hashes = {
@@ -368,7 +408,37 @@ function extractModules() {
   }
 }
 
-function trace(t) {
+function trace(t, dir) {
+  const layerPaths = new Set(t.layers.map((d) => "/v2/oce-runtime/blobs/" + d));
+  const requested = new Set(),
+    delivered = new Set();
+  let httpInvalid = false,
+    privateTag,
+    privateTar;
+  const requests = channel("http.client.request.start");
+  const onRequest = ({ request }) => {
+    const path = request.path;
+    if (
+      request.method !== "GET" ||
+      request.protocol !== "http:" ||
+      request.getHeader("host") !== t.mirror.split("/")[0] ||
+      request.hasHeader("authorization") ||
+      request.hasHeader("cookie") ||
+      !layerPaths.has(path) ||
+      requested.has(path)
+    ) {
+      httpInvalid = true;
+      return;
+    }
+    requested.add(path);
+    request.once("response", (res) => {
+      res.once("end", () => {
+        if (res.statusCode === 200 && res.complete) delivered.add(path);
+        else httpInvalid = true;
+      });
+    });
+  };
+  requests.subscribe(onRequest);
   const done = [],
     ch = channel("child_process");
   const sub = ({ process: p }) => {
@@ -380,21 +450,17 @@ function trace(t) {
           if (a.at(-1) === t.mirror) op = "reference-inspect";
           else if (a.at(-1) === t.config) op = "config-inspect";
         } else if (a[0] === "exec" && a[1] === t.node && a[2] === "ctr") {
-          if (a.includes("export"))
+          if (a.slice(2, 5).join(" ") !== "ctr -n k8s.io") op = "unexpected";
+          else if (
+            a.slice(5, 7).join(" ") === "images list" &&
+            a.length === 8 &&
+            a[7] === "name==" + t.mirror
+          )
+            op = "node-reference";
+          else if (a.slice(5, 7).join(" ") === "content get" && a.length === 8) {
             op =
-              a.includes("--local") &&
-              a.includes("--skip-manifest-json") &&
-              a.includes("linux/amd64") &&
-              a.at(-1) === t.mirror
-                ? "local-node-export"
-                : "unexpected";
-          else if (a.includes("get"))
-            op =
-              a.at(-1) === child
-                ? "node-manifest"
-                : a.at(-1) === t.config
-                  ? "node-config"
-                  : "unexpected";
+              a[7] === child ? "node-manifest" : a[7] === t.config ? "node-config" : "unexpected";
+          } else op = "unexpected";
         } else if (a[0] === "create")
           op =
             a.includes("--pull=never") && a.includes("--network=none") && a.includes(t.config)
@@ -402,18 +468,48 @@ function trace(t) {
               : "unexpected";
         else if (a[0] === "cp") op = "package-copy";
         else if (a[0] === "rm") op = "extractor-remove";
-        else if (a[0] === "load") op = "private-archive-load";
+        else if (a[0] === "load")
+          op =
+            a.length === 3 && a[1] === "--input" && a[2] === privateTar
+              ? "private-archive-load"
+              : "unexpected";
         else if (a[0] === "image" && a[1] === "rm")
           op =
-            a[2] === "--no-prune" && /^localhost\/oce-fixture-verifier:[a-f0-9-]{36}$/.test(a[3])
+            a.length === 4 && a[2] === "--no-prune" && privateTag && a[3] === privateTag
               ? "private-tag-remove"
               : "unexpected";
         else if (["pull", "push", "run", "network", "rmi"].includes(a[0])) op = "unexpected";
-      } else if (p.spawnfile === "skopeo" && a[0] === "copy")
+      } else if (p.spawnfile === "skopeo" && a[0] === "copy") {
+        const source = a[1]?.slice(4);
+        const m = /^docker-archive:(.+):(localhost\/oce-fixture-verifier:[a-f0-9-]{36})$/.exec(
+          a[2] ?? "",
+        );
+        const folder = source?.slice(0, -"/source".length);
+        if (
+          a.length === 3 &&
+          a[1].startsWith("dir:") &&
+          source.endsWith("/source") &&
+          folder &&
+          join(folder, "..") === dir &&
+          /^verifier-image-[A-Za-z0-9]+$/.test(basename(folder)) &&
+          m &&
+          m[1] === join(folder, "image.tar") &&
+          !privateTag
+        ) {
+          privateTar = m[1];
+          privateTag = m[2];
+          op = "local-dir-conversion";
+        } else op = "unexpected";
+      } else if (p.spawnfile === "tar") {
         op =
-          a.length === 3 && a[1].startsWith("oci-archive:") && a[2].startsWith("docker-archive:")
-            ? "local-archive-conversion"
+          a.length === 3 && a[0] === "-xOf" && a[1] === privateTar
+            ? a[2] === "manifest.json"
+              ? "tag-plan-read"
+              : [t.config.slice(7) + ".json", "blobs/sha256/" + t.config.slice(7)].includes(a[2])
+                ? "archive-config-read"
+                : "unexpected"
             : "unexpected";
+      }
       if (op) say("operation=" + op + " started");
     });
     p.once("close", (rc, signal) => {
@@ -433,7 +529,8 @@ function trace(t) {
   ch.subscribe(sub);
   return () => {
     ch.unsubscribe(sub);
-    return done;
+    requests.unsubscribe(onRequest);
+    return { ops: done, requested: requested.size, delivered: delivered.size, httpInvalid };
   };
 }
 function cliEnv(s, home) {
@@ -476,6 +573,11 @@ async function up() {
   assert.equal(t.s.cluster, name);
   cold();
   save("node-id", t.node);
+  try {
+    nodeContent(t, "post-check");
+  } catch {
+    say("post-check node-content-readback=unverified");
+  }
   const occ = join(root, "occ-after"),
     nsRows = JSON.parse(
       output(occ, ["namespace", "list", "-o", "json"], { env: cliEnv(t.s, e.HOME) }),
@@ -497,6 +599,151 @@ function checkOwnership() {
   assert.equal(t.s.cluster, clusterName());
   return t;
 }
+
+// Counts only: never log directory entries, report fields, errors, or archive hashes.
+function scratchCount(dir, scope, when) {
+  const count = fs.readdirSync(dir).length;
+  say(scope + " scratch-" + when + "=" + count);
+  return count;
+}
+function archiveHash(path) {
+  const stat = fs.lstatSync(path);
+  assert(stat.isFile() && stat.uid === process.getuid() && (stat.mode & 0o777) === 0o400);
+  assert(fs.realpathSync(path) === path && stat.size > 0 && stat.size <= 256 << 20);
+  return sha(fs.readFileSync(path));
+}
+function shippingCases({ phase, t, ns, occ, dir, cli, verifier }) {
+  const home = fs.mkdtempSync(join(dir, "stock-home-"));
+  const stockTemp = fs.mkdtempSync(join(dir, "stock-scratch-"));
+  const runStock = (operation, args) => {
+    at("stock-" + operation);
+    scratchCount(stockTemp, "stock-" + operation, "before");
+    try {
+      return output(cli, args, {
+        cwd: home,
+        env: {
+          HOME: home,
+          OPENCLAW_HOME: home,
+          PATH: verifier,
+          TMPDIR: stockTemp,
+          TMP: stockTemp,
+          TEMP: stockTemp,
+        },
+      });
+    } finally {
+      scratchCount(stockTemp, "stock-" + operation, "after");
+    }
+  };
+  const files = {
+    full: join(root, "private-source.tar.gz"),
+    config: join(root, "private-config-only.tar.gz"),
+    damaged: join(root, "damaged-private-source.tar.gz"),
+  };
+  // One capture shared by all successful extracts; never regenerate partial evidence.
+  const ready = "archive-digests";
+  if (!fs.existsSync(join(root, ready))) {
+    at("stock-capture-precondition");
+    assert(Object.values(files).every((p) => !fs.existsSync(p)));
+    runStock("setup", ["setup", "--baseline"]);
+    runStock("create-full", ["backup", "create", "--verify", "--output", files.full]);
+    fs.chmodSync(files.full, 0o400);
+    runStock("create-config", [
+      "backup",
+      "create",
+      "--only-config",
+      "--verify",
+      "--output",
+      files.config,
+    ]);
+    fs.chmodSync(files.config, 0o400);
+    at("damaged-prefix-prepare");
+    const full = fs.readFileSync(files.full);
+    assert(full.length > 32);
+    fs.writeFileSync(files.damaged, full.subarray(0, 32), { flag: "wx", mode: 0o400 });
+    save(ready, Object.fromEntries(Object.entries(files).map(([k, p]) => [k, archiveHash(p)])));
+  }
+  at("archive-hash-input");
+  const hashes = read(ready);
+  for (const [k, p] of Object.entries(files)) assert.equal(archiveHash(p), hashes[k]);
+  const verification = runStock("verify-full", ["backup", "verify", files.full, "--json"]);
+  at("stock-verify-json");
+  const v = JSON.parse(verification);
+  at("stock-verify-report");
+  assert(
+    v.ok === true &&
+      v.runtimeVersion === "2026.12.14" &&
+      v.sqliteInventoryVerified === true &&
+      v.symlinkCount === 0,
+  );
+  const expected = {
+    namespaceId: ns,
+    archiveVerified: true,
+    backupRuntimeVersion: v.runtimeVersion,
+    dedicatedOpenClaw: true,
+    versionMatch: "unchecked",
+    imported: false,
+  };
+  const results = [];
+  for (const [kind, path] of Object.entries(files)) {
+    const scope = phase + " occ-" + kind;
+    const check = (key, ok) => {
+      say(scope + " " + key + "=" + (ok ? "pass" : "fail"));
+      if (!ok) results.push("occ-" + kind + "-" + key);
+    };
+    at("occ-" + kind + "-precondition");
+    const scratch = fs.mkdtempSync(join(dir, "occ-scratch-"));
+    assert.equal(scratchCount(scratch, scope, "before"), 0);
+    assert.equal(archiveHash(path), hashes[kind]); // fail closed before passing any bytes to OCC
+    const r = spawnSync(occ, ["agent", "import", "--check", "--archive", path, "-o", "json"], {
+      cwd: dir,
+      env: {
+        ...cliEnv(t.s, dir),
+        PATH: verifier,
+        OCC_NAMESPACE: ns,
+        TMPDIR: basename(scratch),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+      timeout: 120000,
+      maxBuffer: 8 << 20,
+    });
+    const finished = !r.error && !r.signal && Number.isInteger(r.status);
+    check("process", finished);
+    check("exit", finished && (kind === "full" ? r.status === 0 : r.status === 1));
+    if (kind === "full") {
+      let parsed,
+        valid = false;
+      try {
+        parsed = JSON.parse(r.stdout);
+        valid = typeof r.stdout === "string";
+      } catch {}
+      check("json", valid);
+      check("report", valid && isDeepStrictEqual(parsed, expected));
+      check("stderr-empty", r.stderr === "");
+    } else {
+      check("stdout-empty", r.stdout === "");
+      const rejection =
+        kind === "config" ? /full OpenClaw backup/u : /OpenClaw could not verify the backup/u;
+      const privateName = kind === "config" ? /private-config-only/u : /damaged-private-source/u;
+      check("refusal", typeof r.stderr === "string" && rejection.test(r.stderr));
+      check(
+        "redaction",
+        typeof r.stderr === "string" && !privateName.test(r.stderr) && !r.stderr.includes(root),
+      );
+    }
+    at("occ-" + kind + "-scratch");
+    check("scratch-empty", scratchCount(scratch, scope, "after") === 0);
+    at("occ-" + kind + "-archive-hash");
+    check("hash-unchanged", archiveHash(path) === hashes[kind]);
+  }
+  at("archive-final-custody");
+  for (const [k, p] of Object.entries(files)) assert.equal(archiveHash(p), hashes[k]);
+  if (results.length) {
+    at(results[0]); // labels are built only from the fixed cases and predicates above
+    throw Error();
+  }
+}
+
 async function exercise(phase) {
   at("fixture-input");
   const t = checkOwnership();
@@ -518,22 +765,40 @@ async function exercise(phase) {
     say(phase + " selected host reference and config verified");
   }
   const dir = fs.mkdtempSync(join(root, "case-"));
-  const proved = join(root, "verified-backup.tar.gz");
-  let failure, verifier, ops;
+  let failure, verifier, seen;
   try {
     at("helper-import");
     const { gatewayVerifierPath } = await import(pathToFileURL(join(root, side + ".mjs")));
+    if (phase === "cold-after") {
+      try {
+        nodeContent(t, "pre-helper");
+      } catch {
+        say("pre-helper node-content-readback=unverified");
+      }
+    }
     at("fixture-helper");
-    const finish = trace(t);
+    const finish = trace(t, dir);
     try {
       verifier = await gatewayVerifierPath(dir, launchEnv(), t.s);
     } catch (err) {
       failure = err;
     } finally {
-      ops = finish();
+      seen = finish();
     }
+    const { ops, requested, delivered, httpInvalid } = seen;
+    say(
+      phase +
+        " loopback-layer-gets=" +
+        requested +
+        " complete=" +
+        delivered +
+        " expected=" +
+        (phase === "cold-after" ? t.layers.length : 0),
+    );
     const saw = (k, v = "ok") => ops.some(([n, s]) => n === k && s === v);
-    assert(!ops.some(([n]) => n === "unexpected"));
+    at("helper-operations");
+    assert(!ops.some(([n]) => n === "unexpected") && !httpInvalid);
+    if (phase !== "cold-after") assert.equal(requested + delivered, 0);
     if (phase === "cold-before") {
       assert.ok(failure && !verifier && [1, 125].includes(failure.code) && !failure.killed);
       assert(
@@ -546,10 +811,26 @@ async function exercise(phase) {
       return;
     }
     if (failure) {
-      if (/Failed to export/.test(failure.message)) at("node-export");
-      else if (/Failed to convert/.test(failure.message)) at("local-archive-conversion");
-      else if (/space for image archives/.test(failure.message)) at("archive-prerequisite");
-      else if (/executable OpenClaw/.test(failure.message)) at("package-extraction");
+      const msg = String(failure.message ?? "");
+      at(
+        /layer GET: HTTP/.test(msg)
+          ? "layer-http"
+          : /digest mismatch|config bytes differ|config size mismatch/.test(msg)
+            ? "descriptor-identity"
+            : /Verifier layer|blob descriptor|blob sizes/.test(msg)
+              ? "layer-transfer"
+              : /archive conversion/.test(msg)
+                ? "local-dir-conversion"
+                : /load plan|fixture tag|Archive config|member read/.test(msg)
+                  ? "archive-plan"
+                  : /engine load|imported verifier/.test(msg)
+                    ? "archive-load"
+                    : /scratch space|Skopeo on PATH/.test(msg)
+                      ? "archive-prerequisite"
+                      : /executable OpenClaw/.test(msg)
+                        ? "package-extraction"
+                        : "fixture-helper",
+      );
       throw failure;
     }
     for (const x of ["isolated-create", "package-copy", "extractor-remove"]) assert(saw(x));
@@ -559,14 +840,19 @@ async function exercise(phase) {
       for (const x of [
         "node-manifest",
         "node-config",
-        "local-node-export",
-        "local-archive-conversion",
+        "node-reference",
+        "local-dir-conversion",
+        "tag-plan-read",
+        "archive-config-read",
         "private-archive-load",
         "private-tag-remove",
       ])
         assert(saw(x));
+      at("loopback-layer-receipts");
+      assert.equal(requested, t.layers.length);
+      assert.equal(delivered, requested);
       say(
-        "cold-after verified node bytes, local export and Skopeo conversion; single private tag removed by name",
+        "cold-after verified node bytes, loopback layers, local dir conversion and archive config; single private tag removed by name",
       );
     } else {
       assert(saw("reference-inspect"));
@@ -575,8 +861,10 @@ async function exercise(phase) {
           [
             "node-manifest",
             "node-config",
-            "local-node-export",
-            "local-archive-conversion",
+            "node-reference",
+            "tag-plan-read",
+            "archive-config-read",
+            "local-dir-conversion",
             "private-archive-load",
           ].includes(n),
         ),
@@ -593,46 +881,7 @@ async function exercise(phase) {
     assert.equal(pkg.name, "openclaw");
     assert.equal(pkg.version, "2026.12.14");
     assert.equal(pkg.bin.openclaw, "openclaw.mjs");
-    const home = fs.mkdtempSync(join(dir, "home-")),
-      scratch = fs.mkdtempSync(join(dir, "temp-"));
-    const stock = (...args) =>
-      output(cli, args, {
-        cwd: home,
-        env: { HOME: home, OPENCLAW_HOME: home, PATH: verifier, TMPDIR: scratch },
-      });
-    if (!fs.existsSync(proved)) {
-      at("stock-capture");
-      stock("setup", "--baseline");
-      stock("backup", "create", "--verify", "--output", proved);
-      fs.chmodSync(proved, 0o400);
-      save("archive-id", sha(fs.readFileSync(proved)));
-    }
-    at("stock-verification");
-    assert.equal(sha(fs.readFileSync(proved)), read("archive-id"));
-    const v = JSON.parse(stock("backup", "verify", proved, "--json"));
-    assert(
-      v.ok === true &&
-        v.runtimeVersion === "2026.12.14" &&
-        v.sqliteInventoryVerified === true &&
-        v.symlinkCount === 0,
-    );
-    at("shipping-check");
-    const out = JSON.parse(
-      output(occ, ["agent", "import", "--check", "--archive", proved, "-o", "json"], {
-        cwd: home,
-        env: { ...cliEnv(t.s, home), PATH: verifier, OCC_NAMESPACE: ns, TMPDIR: scratch },
-      }),
-    );
-    assert.deepEqual(out, {
-      namespaceId: ns,
-      backupRuntimeVersion: "2026.12.14",
-      archiveVerified: true,
-      dedicatedOpenClaw: true,
-      versionMatch: "unchecked",
-      imported: false,
-    });
-    assert.deepEqual(fs.readdirSync(scratch), []);
-    assert.equal(sha(fs.readFileSync(proved)), read("archive-id"));
+    shippingCases({ phase, t, ns, occ, dir, cli, verifier });
     say(phase + " stock backup verified; occ --check verified; version=2026.12.14; imported=false");
   } finally {
     try {
@@ -749,7 +998,7 @@ function cleanup() {
       const expected =
         side === "before"
           ? "9a9241a586b934800c1797d14797c330368573de"
-          : "d8c9ea755b4e46cad1ecf48365f48dac8dbbf463";
+          : "fece19e4f8e8194341be01c6d31686c8feeaa430";
       assert.equal(output("git", ["-C", dir, "rev-parse", "HEAD"]).trim(), expected);
       assert.equal(
         output("git", ["-C", dir, "status", "--porcelain", "--untracked-files=all"]).trim(),
