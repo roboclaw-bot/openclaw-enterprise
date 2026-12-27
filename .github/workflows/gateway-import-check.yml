@@ -1,4 +1,4 @@
-name: Candidate IAM denial receipt on in-cluster PostgreSQL 18.6
+name: Integrated settings preview and archive preflight
 
 on:
   push:
@@ -22,12 +22,12 @@ jobs:
       OCC_DEVELOPMENT_SANDBOX_DRIVER: openshell
     steps:
       - name: Start job budget
-        run: echo "CATALOG_START=$(date +%s)" >> "$GITHUB_ENV"
+        run: echo "CLI_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 32
+          fetch-depth: 4
           path: validation
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -50,11 +50,24 @@ jobs:
           test "$(git -C release rev-parse HEAD)" = "$RELEASE_SHA"
           (cd release && go build -trimpath -o bin/occ ./cmd/occ && bash scripts/ci/setup-tools.sh k3d) >/dev/null 2>&1
           echo "OCC_DEVELOPMENT_STATE_DIRECTORY=$RUNNER_TEMP/disposable-state" >> "$GITHUB_ENV"
-      - name: Pin candidate worker and audit case; install frozen dependencies
-        timeout-minutes: 5
-        run: bash validation/scripts/qualification/gateway-iam-audit/run prepare
+      - name: Build the integrated CLI pair and pin archive test overlay
+        id: pairs
+        run: python3 validation/scripts/qualification/gateway-cli-scopes/go.py prepare
+      - name: Go entry limit — before
+        if: ${{ !cancelled() && steps.pairs.outcome == 'success' }}
+        run: python3 validation/scripts/qualification/gateway-cli-scopes/go.py archive before4
+      - name: Go entry limit — after
+        if: ${{ !cancelled() && steps.pairs.outcome == 'success' }}
+        run: python3 validation/scripts/qualification/gateway-cli-scopes/go.py archive after4
+      - name: Go routing scopes — before
+        if: ${{ !cancelled() && steps.pairs.outcome == 'success' }}
+        run: python3 validation/scripts/qualification/gateway-cli-scopes/go.py routing before4
+      - name: Go routing scopes — after
+        if: ${{ !cancelled() && steps.pairs.outcome == 'success' }}
+        run: python3 validation/scripts/qualification/gateway-cli-scopes/go.py routing after4
       - name: Verify published controller and runtime
         id: images
+        if: ${{ !cancelled() && steps.release_inputs.outcome == 'success' && steps.pairs.outcome == 'success' }}
         run: |
           set -euo pipefail
           for image in "$OCC_DEVELOPMENT_CONTROLLER_IMAGE" "$OCC_KUBERNETES_RUNTIME_IMAGE"; do
@@ -66,6 +79,8 @@ jobs:
           test "$(docker image inspect -f '{{index .Config.Labels "org.openclaw.image.revision"}}' "$OCC_KUBERNETES_RUNTIME_IMAGE")" = "$core"
           echo "Catalog: release image provenance verified"
       - name: Start the published loopback OpenShell stack
+        id: cluster
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
         working-directory: release
         timeout-minutes: 10
         run: |
@@ -75,16 +90,78 @@ jobs:
           if ! ./bin/occ dev up >/dev/null 2>&1; then echo "Catalog: release dev up failed"; exit 1; fi
           if ! ./bin/occ dev check >/dev/null 2>&1; then echo "Catalog: release dev check failed"; exit 1; fi
           echo "Catalog: release occ dev check passed"
-      - name: Verify the queued Gateway version IAM audit case
+      - name: Bind loopback target, stock verifier and pinned draft observer
+        id: fixture
+        if: ${{ !cancelled() && steps.cluster.outcome == 'success' && steps.pairs.outcome == 'success' }}
         run: |
           set -euo pipefail
-          budget=$((CATALOG_START + 1445 - $(date +%s)))
-          (( budget > 0 )) || { echo "Catalog: qualification budget exhausted"; exit 1; }
-          timeout --kill-after=5s "${budget}s" bash validation/scripts/qualification/gateway-iam-audit/run prove
-      - name: Remove and verify the owned Pod and namespace
-        if: always()
-        timeout-minutes: 2
-        run: bash validation/scripts/qualification/gateway-iam-audit/run cleanup
+          umask 077
+          root="$RUNNER_TEMP/private-comparison"; mkdir -m 700 "$root" "$root/home" "$root/bin"
+          runtime=$(docker create --network none "$OCC_KUBERNETES_RUNTIME_IMAGE" node --version)
+          trap 'docker rm -v "$runtime" >/dev/null' EXIT
+          docker cp "$runtime:/app/node_modules/openclaw" "$root/openclaw-package"
+          ln -s "$root/openclaw-package/openclaw.mjs" "$root/bin/openclaw"
+          python3 - "$RUNNER_TEMP" <<'MODULES'
+          import hashlib,sys
+          from pathlib import Path
+          tmp=Path(sys.argv[1])
+          def fixture(tag,name,want):
+              code=(tmp/('tree-'+tag)/'tests/integration/dev-up-openshell-k3d-real.test.mjs').read_text()
+              a=code.index('async function '+name+'('); b=code.index('\n}\n',a)+2; fn=code[a:b]
+              assert hashlib.sha256(fn.encode()).hexdigest()==want
+              return fn
+          observer=fixture('after4','observeGatewayDraft','c77d7ca24399f67ae90994d573c4d3940c4c86e3667450ed57f17949834fd078')
+          prefix='import assert from "node:assert/strict";\nimport {once} from "node:events";\nimport {createServer as realServer,request as httpRequest} from "node:http";\nlet posts=0,status=0;export const resetStats=()=>{posts=0;status=0};export const getStats=()=>({posts,status});const createServer=(fn)=>realServer((req,res)=>{if(req.method==="POST"&&req.url==="/namespaces/"+process.env.OCC_NAMESPACE+"/agents/validate"){posts++;res.once("finish",()=>{status=res.statusCode})}fn(req,res)});\n'
+          (tmp/'review-observer.mjs').write_text(prefix+'export '+observer)
+          MODULES
+          state="$OCC_DEVELOPMENT_STATE_DIRECTORY"
+          [[ $state == "$RUNNER_TEMP/disposable-state" && $(realpath -e "$state") == "$state" ]]
+          key="$state/initial-admin-service-key.json"
+          [[ -O $key && -f $key && ! -L $key && $(stat -c '%a' "$key") == 600 ]]
+          cluster=$(jq -er --arg repo "$GITHUB_WORKSPACE/release" --arg key "$key" 'select(.version==3 and .deploymentMode=="k3d" and .sandboxDriver=="openshell" and .computeDriver=="kubernetes" and .containerEngine=="docker" and .repository==$repo and .apiPort==3000 and .keyOwned and .keyPath==$key) | .cluster | select(test("^occ-dev-[a-z0-9]{10}$"))' "$state/state.json")
+          docker inspect "k3d-$cluster-serverlb" | jq -e --arg c "$cluster" '.[0] | .State.Running and .Config.Labels["k3d.cluster"]==$c and (.NetworkSettings.Ports["30080/tcp"]==[{"HostIp":"127.0.0.1","HostPort":"3000"}])' >/dev/null
+          export OCC_URL=http://127.0.0.1:3000 OCC_SERVICE_KEY_FILE="$key"
+          ns=$("$RUNNER_TEMP/before4-occ" namespace list -o json 2>/dev/null | jq -er 'map(select(.name=="default" and .status=="ready"))|select(length==1)|.[0].id')
+          [[ $ns =~ ^[[:alnum:]_-]+$ ]]
+          printf '%s' "$ns" > "$root/namespace"
+          test "$(jq -er .name "$root/openclaw-package/package.json")" = openclaw
+          test "$(jq -er .version "$root/openclaw-package/package.json")" = 2026.12.14
+          echo 'CLI proof: stock verifier and target verified'
+      - name: Live paired comparison — tmpdir
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          budget=$((CLI_START + 1540 - $(date +%s)))
+          (( budget > 0 )) || { echo 'CLI proof budget exhausted'; exit 1; }
+          timeout --kill-after=3s "${budget}s" node validation/scripts/qualification/gateway-cli-scopes/live.mjs tmpdir
+      - name: Live paired comparison — main
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          budget=$((CLI_START + 1540 - $(date +%s)))
+          (( budget > 0 )) || { echo 'CLI proof budget exhausted'; exit 1; }
+          timeout --kill-after=3s "${budget}s" node validation/scripts/qualification/gateway-cli-scopes/live.mjs main
+      - name: Live paired comparison — defaults
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          budget=$((CLI_START + 1540 - $(date +%s)))
+          (( budget > 0 )) || { echo 'CLI proof budget exhausted'; exit 1; }
+          timeout --kill-after=3s "${budget}s" node validation/scripts/qualification/gateway-cli-scopes/live.mjs defaults
+      - name: Live paired comparison — both
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          budget=$((CLI_START + 1540 - $(date +%s)))
+          (( budget > 0 )) || { echo 'CLI proof budget exhausted'; exit 1; }
+          timeout --kill-after=3s "${budget}s" node validation/scripts/qualification/gateway-cli-scopes/live.mjs both
+      - name: Live paired comparison — neutral
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          budget=$((CLI_START + 1540 - $(date +%s)))
+          (( budget > 0 )) || { echo 'CLI proof budget exhausted'; exit 1; }
+          timeout --kill-after=3s "${budget}s" node validation/scripts/qualification/gateway-cli-scopes/live.mjs neutral
       - name: Stop the stock OpenShell stack
         if: always() && env.OCC_DEVELOPMENT_STATE_DIRECTORY != ''
         timeout-minutes: 3

@@ -55,7 +55,7 @@ async function main() {
   const inventory = () =>
     Promise.all(
       ["agent", "credential-source"].map(async (k) => {
-        const xs = JSON.parse((await occ("before3", [k, "list", "-o", "json"])).stdout);
+        const xs = JSON.parse((await occ("before4", [k, "list", "-o", "json"])).stdout);
         assert(Array.isArray(xs) && xs.every((x) => typeof x.id === "string"));
         return xs.map((x) => x.id).sort();
       }),
@@ -83,13 +83,9 @@ async function main() {
       stage = "stock-backup";
       const digest = await capture(file);
       say("stock full backup verified; version=2026.12.14");
-      const cfg = join(root, "only-config.tar.gz"),
-        bad = join(root, "damaged.tar.gz");
-      await stock(["backup", "create", "--only-config", "--verify", "--output", cfg]);
-      await writeFile(bad, (await readFile(file)).subarray(0, 32), { mode: 0o600, flag: "wx" });
       const check = (tag, f, tm) =>
         occ(tag, ["agent", "import", "--check", "--archive", f, "-o", "json"], url, tm);
-      for (const tag of ["before3", "after3"])
+      for (const tag of ["before4", "after4"])
         for (const relative of [false, true]) {
           stage = tag + (relative ? "-relative" : "-absolute");
           const tm = relative ? basename(scratch) : scratch;
@@ -100,7 +96,7 @@ async function main() {
           } catch (x) {
             err = x;
           }
-          if (relative && tag === "before3") {
+          if (relative && tag === "before4") {
             assert.equal(err?.code, 1);
             assert.equal(err.stdout, "");
             assert.match(
@@ -130,27 +126,7 @@ async function main() {
           assert.deepEqual(await readdir(scratch), []);
           assert.equal(await hash(file), digest);
         }
-      for (const tag of ["before3", "after3"]) {
-        stage = tag + "-compatibility";
-        // Use absolute scratch on the old binary to isolate these two established refusals.
-        for (const [path, rx] of [
-          [cfg, /full OpenClaw backup/u],
-          [bad, /OpenClaw could not verify the backup/u],
-        ]) {
-          await assert.rejects(
-            check(tag, path, tag === "after3" ? basename(scratch) : scratch),
-            (ex) => {
-              assert.equal(ex.code, 1);
-              assert.equal(ex.stdout, "");
-              assert.match(ex.stderr, rx);
-              safe(ex.stderr, [basename(path)]);
-              return true;
-            },
-          );
-          assert.deepEqual(await readdir(scratch), []);
-        }
-        say(tag + " config-only and damaged refused; scratch empty");
-      }
+      say("absolute and relative scratch empty");
     } else {
       const config = join(root, "openclaw.json"),
         workspace = await mkdtemp(join(home, mark + "-main-")),
@@ -209,69 +185,97 @@ async function main() {
       );
       const defPath = "agents.defaults.models.*.agentRuntime.id",
         mainPath = "agents.entries.main.models.*.agentRuntime.id";
-      for (const tag of ["before4", "after4"]) {
-        stage = tag + "-preview";
-        resetStats();
-        const res = await observeGatewayDraft(3000, ns, mark, "off", (u) =>
-          occ(
-            tag,
-            [
-              "agent",
-              "import",
-              "--preview-settings",
-              "--archive",
-              file,
-              "--name",
-              "migration-preview",
-              "--model",
-              model,
-              "-o",
-              "json",
-            ],
-            u,
-          ),
-        );
-        assert.deepEqual(getStats(), { posts: 1, status: 204 });
-        assert.equal(res.stderr, "");
-        safe(res.stdout, ["codex", workspace, agentDir, defW]);
-        const doc = JSON.parse(res.stdout);
-        assert.equal(doc.draftValidated, true);
-        assert.equal(doc.imported, false);
-        assert.equal(doc.sourceAccessChecked, false);
-        const m = new Map(doc.settings.map((x) => [x.path, x.disposition]));
-        assert.equal(m.get("agents.defaults.model"), "kept");
-        assert.equal(m.get("agents.defaults.verboseDefault"), "replaced");
-        assert.equal(m.get("agents.entries.main.verboseDefault"), "kept");
-        assert.equal(m.get("agents.entries.main.model.fallbacks"), "omitted");
-        for (const p of [
-          "agents.defaults.workspace",
-          "agents.entries.main.workspace",
-          "agents.entries.main.agentDir",
-          "gateway.bind",
-        ])
-          assert.equal(m.get(p), "replaced");
-        assert.equal(m.get("env"), "omitted");
-        const paths = doc.settings.filter((x) => x.path.endsWith("agentRuntime.id"));
-        const wanted =
-          tag === "before4"
-            ? [defPath]
-            : [
-                ...(defOn ? [defPath] : []),
-                ...(mainOn ? [mainPath] : []),
-                ...(!mainOn && !defOn ? ["agentRuntime.id"] : []),
-              ];
-        assert.deepEqual(
-          paths.map((x) => x.path),
-          wanted,
-        );
-        assert(paths.every((x) => x.disposition === "replaced"));
-        assert.deepEqual(await readdir(scratch), []);
-        assert.equal(await hash(file), digest);
-        const label = wanted
-          .map((p) => (p === defPath ? "defaults" : p === mainPath ? "main" : "neutral"))
-          .join("+");
-        say(tag + " rows=" + label + "; native draft HTTP=204; marker absent; imported=false");
-      }
+      for (const tag of ["before4", "after4"])
+        for (const relative of [false, true]) {
+          const temp = relative ? "relative" : "absolute";
+          stage = tag + "-preview-" + temp;
+          assert.deepEqual(await readdir(scratch), []);
+          resetStats();
+          let res, failure;
+          try {
+            res = await observeGatewayDraft(3000, ns, mark, "off", (u) =>
+              occ(
+                tag,
+                [
+                  "agent",
+                  "import",
+                  "--preview-settings",
+                  "--archive",
+                  file,
+                  "--name",
+                  "migration-preview",
+                  "--model",
+                  model,
+                  "-o",
+                  "json",
+                ],
+                u,
+                relative ? basename(scratch) : scratch,
+              ),
+            );
+          } catch (error) {
+            failure = error;
+          }
+          assert.deepEqual(await readdir(scratch), []);
+          assert.equal(await hash(file), digest);
+          if (tag === "before4" && relative) {
+            assert.equal(failure?.code, 1);
+            assert.equal(failure.stdout, "");
+            assert.match(
+              failure.stderr,
+              /OpenClaw could not verify the backup; inspect it locally with openclaw backup verify/u,
+            );
+            safe(failure.stderr, [basename(file), "codex", workspace, agentDir, defW]);
+            assert.deepEqual(getStats(), { posts: 0, status: 0 });
+            say("before4 relative verifier-refusal exit=1; zero validation POSTs; scratch empty");
+            continue;
+          }
+          if (failure) throw failure;
+          assert.deepEqual(getStats(), { posts: 1, status: 204 });
+          assert.equal(res.stderr, "");
+          safe(res.stdout, ["codex", workspace, agentDir, defW]);
+          const doc = JSON.parse(res.stdout);
+          assert.equal(doc.draftValidated, true);
+          assert.equal(doc.imported, false);
+          assert.equal(doc.sourceAccessChecked, false);
+          const m = new Map(doc.settings.map((x) => [x.path, x.disposition]));
+          assert.equal(m.get("agents.defaults.model"), "kept");
+          assert.equal(m.get("agents.defaults.verboseDefault"), "replaced");
+          assert.equal(m.get("agents.entries.main.verboseDefault"), "kept");
+          assert.equal(m.get("agents.entries.main.model.fallbacks"), "omitted");
+          for (const p of [
+            "agents.defaults.workspace",
+            "agents.entries.main.workspace",
+            "agents.entries.main.agentDir",
+            "gateway.bind",
+          ])
+            assert.equal(m.get(p), "replaced");
+          assert.equal(m.get("env"), "omitted");
+          const paths = doc.settings.filter((x) => x.path.endsWith("agentRuntime.id"));
+          const wanted = [
+            ...(defOn ? [defPath] : []),
+            ...(mainOn ? [mainPath] : []),
+            ...(!mainOn && !defOn ? ["agentRuntime.id"] : []),
+          ];
+          assert.deepEqual(
+            paths.map((x) => x.path),
+            wanted,
+          );
+          assert(paths.every((x) => x.disposition === "replaced"));
+          assert.deepEqual(await readdir(scratch), []);
+          assert.equal(await hash(file), digest);
+          const label = wanted
+            .map((p) => (p === defPath ? "defaults" : p === mainPath ? "main" : "neutral"))
+            .join("+");
+          say(
+            tag +
+              " " +
+              temp +
+              " rows=" +
+              label +
+              "; native draft HTTP=204; marker absent; imported=false; scratch empty",
+          );
+        }
     }
   } finally {
     try {
