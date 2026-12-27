@@ -60,19 +60,27 @@ relies on disposal of its VM.
   parents. The probe checks the reconstructed chain rather than assuming it.
   Unexpected rows, forks, extra pages, non-text
   content, missing events or listed artifacts fail the check.
-- **Destination:** The probe repeats baseline setup at the final destination
-  path. It applies and checks the destination settings the same way, then starts
-  a fresh Gateway and client to create their own identity and SQLite binding.
-  The SDK writes new entries under the same opaque local keys, preserving the
-  selected session IDs, entry IDs, parent links,
-  roles, text, and message and event times. No source database, settings or
-  client credential file is copied there. Imported labels, model attribution,
-  usage data and source routing or authority are not part of this projection.
-  A new reader checks both transcripts after staging is gone. A restarted
-  Gateway also reads each history. Its device inventory must show its own
-  device and not the source device; its schedule inventory must not show the
-  source job. The probe checks the binding to the actual state file, the
-  destination token and setting, and a separately copied ordinary document.
+- **Destination, before first start:** Stock baseline setup runs in an empty
+  profile at the final path. The public SDK writes only the two reviewed
+  indexed sessions, then a separate SDK process checks the full projection:
+  keys, session IDs, event IDs, order, parent links, roles, text and timestamps.
+  The fixture checks the three physical SQLite files and the completed client
+  receipt against the actual shared file. No destination Gateway has launched;
+  no source database, configuration or credential file is copied. A missing
+  store or incomplete binding fails the case, without a warm-up launch.
+- **First start and restart:** On first health, the stock client pairs and must
+  have a different identity from the source. Both launches must serve both
+  conversations with no source paired device, source schedule (enabled or
+  disabled), or session artifacts. After shutdown, each must retain the same
+  device identity, binding and physical stores. A final fresh SDK read checks
+  IDs, parent links and timestamps after the second shutdown. The destination
+  token, absence of the source setting, and separate ordinary document digest
+  remain checked. Expect `offline-verified`, `first-start-verified`, then
+  `second-start-verified` before the final `verified`.
+
+Pinned stock sources: [empty-profile setup](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/commands/setup.ts#L236-L256),
+[shared/client binding on commit](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/infra/client-credential-migration.ts#L259-L281),
+and the [public session upsert](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/plugin-sdk/session-store-runtime.ts#L527-L534).
 
 This fixture does not enumerate every physical transcript outside the session
 index. It does not qualify orphan or cold histories, fork or branch replay,
@@ -80,4 +88,5 @@ attachments, or authority removal from arbitrary backups. It does not seed
 provider sign-ins, approval rules, other access grants or queued deliveries. The
 document check is not an OpenShell workspace transfer. No Agent is provisioned:
 the Kubernetes checks establish Installation prerequisites, not an applied
-import, a running Dedicated Agent, or first-start ordering.
+import, a running Dedicated Agent, or its provisioning order. Only standalone destination
+Gateway ordering is exercised.

@@ -206,7 +206,9 @@ function checkNoArtifacts(who, sessionKey) {
   }
 }
 
+const launches = new WeakMap();
 async function gateway(who, visit) {
+  launches.set(who, (launches.get(who) ?? 0) + 1);
   const child = spawn(process.execPath, [launcher, "gateway", "run"], {
     cwd: who.env.HOME,
     env: who.env,
@@ -221,7 +223,7 @@ async function gateway(who, visit) {
     for (;;) {
       assert.ok(child.exitCode === null && child.signalCode === null && Date.now() < expires);
       try {
-        rpc(who, "health");
+        assert.equal(rpc(who, "health").ok, true);
         break;
       } catch {
         await delay(700);
@@ -240,9 +242,8 @@ async function gateway(who, visit) {
   }
 }
 
-// Observation only. Stock startup and the stock local client create the binding.
-// Never manufacture a receipt or relocate a bound pair.
-function localIdentity(who) {
+// Inspect the stock completed binding; never open a missing database for write.
+function inspectBoundClient(who, read) {
   const shared = path.join(who.state, "state/openclaw.sqlite");
   failedAt = "identity-store";
   const current = fs.statSync(shared, { bigint: true });
@@ -260,15 +261,37 @@ function localIdentity(who) {
     assert.equal(path.resolve(who.state, bound.path), fs.realpathSync(shared));
     assert.equal(bound.ino, String(current.ino));
     assert.equal(bound.dev, String(current.dev));
+    return read?.(db);
+  } finally {
+    db.close();
+  }
+}
+
+// Pairing and the primary device are live-client assertions, not offline prerequisites.
+function localIdentity(who) {
+  return inspectBoundClient(who, (db) => {
     failedAt = "identity-primary";
     const identity = db
       .prepare("SELECT device_id FROM device_identities WHERE identity_key = 'primary'")
       .get();
     assert.ok(identity?.device_id);
     return digest(identity.device_id);
-  } finally {
-    db.close();
-  }
+  });
+}
+
+function destinationFiles(who) {
+  failedAt = "destination-store-files";
+  return [
+    "state/openclaw.sqlite",
+    "client/credentials.sqlite",
+    "agents/main/agent/openclaw-agent.sqlite",
+  ].map((rel) => {
+    const file = path.join(who.state, rel);
+    assert.equal(fs.realpathSync(file), file);
+    const stat = fs.statSync(file, { bigint: true });
+    assert.ok(stat.isFile() && stat.size > 0n);
+    return [stat.dev, stat.ino];
+  });
 }
 
 async function scenario() {
@@ -427,11 +450,6 @@ async function scenario() {
   failedAt = "destination-profile";
   const destination = profile("destination", 18793);
   setupGateway(destination, "destination");
-  // Start once to establish the stock state/client pair at its final location.
-  failedAt = "destination-health";
-  const freshIdentity = await gateway(destination, () => establishPair(destination, "destination"));
-  assert.equal(localIdentity(destination), freshIdentity);
-  assert.notEqual(freshIdentity, originalIdentity);
   failedAt = "sdk-write";
   node(destination, [helper, "write", destination.state]);
   // A selected ordinary file is separate from transcript conversion, not an
@@ -442,17 +460,25 @@ async function scenario() {
   const document = path.join(documents, "marker.txt");
   fs.writeFileSync(document, archivedMarker, { flag: "wx", mode: 0o600 });
 
-  phase("readback");
-  failedAt = "sdk-readback";
+  failedAt = "offline-readback";
   node(destination, [helper, "readback", destination.state]);
-  failedAt = "destination-rpc-health";
-  await gateway(destination, () => {
+  const files = destinationFiles(destination);
+  // A binding is required offline; a primary device need not exist until the
+  // stock client connects. Check path, device and inode without creating one.
+  inspectBoundClient(destination);
+  failedAt = "offline-order";
+  assert.equal(launches.get(destination) ?? 0, 0);
+  phase("offline-verified");
+
+  function verifyServing(freshIdentity) {
     const devices = pairedDevices(destination);
-    if (
-      devices.includes(originalIdentity) ||
-      !devices.includes(freshIdentity) ||
-      disabledJobs(destination, jobName).length
-    ) {
+    failedAt = "destination-authority";
+    if (devices.includes(originalIdentity) || !devices.includes(freshIdentity)) {
+      throw new Unqualified("authority");
+    }
+    const jobs = rpc(destination, "cron.list", { includeDisabled: true, query: jobName });
+    assert.equal(jobs.hasMore, false);
+    if (jobs.jobs.some((job) => job.name === jobName)) {
       throw new Unqualified("authority");
     }
     for (const session of expected) {
@@ -468,19 +494,41 @@ async function scenario() {
         session.messages.map((m) => ["assistant", [["text", m.text]]]),
       );
     }
+  }
+
+  failedAt = "first-start-health";
+  const freshIdentity = await gateway(destination, () => {
+    const identity = establishPair(destination, "destination");
+    assert.notEqual(identity, originalIdentity);
+    verifyServing(identity);
+    return identity;
   });
+  assert.equal(launches.get(destination), 1);
   assert.equal(localIdentity(destination), freshIdentity);
+  assert.deepEqual(destinationFiles(destination), files);
+  phase("first-start-verified");
+
+  failedAt = "second-start-health";
+  await gateway(destination, () => verifyServing(freshIdentity));
+  assert.equal(launches.get(destination), 2);
+  assert.equal(localIdentity(destination), freshIdentity);
+  assert.deepEqual(destinationFiles(destination), files);
+  failedAt = "restart-sdk-readback";
+  node(destination, [helper, "readback", destination.state]);
+  phase("second-start-verified");
   failedAt = "destination-config";
   const finalConfig = json(destination.config);
   assert.equal(finalConfig.gateway.auth.token, destination.token);
   assert.notEqual(destination.token, source.token);
   assert.equal(finalConfig.messages?.responsePrefix, undefined);
+  assert.equal(finalConfig.cron.enabled, false);
   assert.equal(digest(fs.readFileSync(document)), digest(marker));
   for (const gap of [
     "unindexed-generations",
     "cold-history",
     "attachments",
     "unseeded-authority",
+    "oce-provisioning",
     "oce-apply",
   ]) {
     phase("not-tested=" + gap);
