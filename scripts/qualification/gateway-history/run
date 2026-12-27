@@ -84,6 +84,7 @@ while (( SECONDS < deadline )); do
 done
 in_ns logs gateway-history --container probe |
   awk 'BEGIN { split("source archive projection destination readback verified", phases); i=1 }
+    /^gateway-history: failed-at=(source|destination)-(baseline|settings)-validate-(command|json|valid|path)$/ { print; fflush() }
     /^gateway-history: failed-at=(archive-create|archive-data|archive-manifest|archive-reader|archive-restore|archive-verify|cli-entrypoint|cron-list|destination-artifacts|destination-baseline|destination-baseline-result|destination-config|destination-document|destination-health|destination-history|destination-messages|destination-profile|destination-rpc-health|destination-session|destination-settings|destination-settings-readback|destination-settings-validate|device-inventory|environment|identity-binding|identity-migration|identity-primary|identity-store|sdk-readback|sdk-stage|sdk-write|source-artifacts|source-baseline|source-baseline-result|source-chat-inject|source-chat-response|source-counts|source-cron-add|source-document|source-expectations|source-gateway-health|source-profile|source-session-create|source-session-key|source-session-response|source-settings|source-settings-readback|source-settings-validate|source-shutdown)$/ { print; fflush() }
     /^gateway-history: unqualified=(sdk|session-inventory|raw-inventory|topology|non-text|artifacts|authority)$/ { print; fflush() }
     /^gateway-history: not-tested=(unindexed-generations|cold-history|attachments|unseeded-authority|oce-apply)$/ { print; fflush() }

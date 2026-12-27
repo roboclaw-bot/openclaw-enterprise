@@ -85,6 +85,17 @@ function invoke(args, { timeout = 90000 } = {}) {
   });
 }
 
+function validateConfig(file, phase) {
+  detail = phase + "-validate-command";
+  const output = invoke(["config", "validate", "--json"]);
+  detail = phase + "-validate-json";
+  const validation = JSON.parse(output);
+  detail = phase + "-validate-valid";
+  assert.equal(validation.valid, true);
+  detail = phase + "-validate-path";
+  assert.equal(validation.path, file);
+}
+
 async function startAndStopSource() {
   const child = spawn(process.execPath, [cli, "gateway", "run"], {
     cwd: env.HOME,
@@ -188,6 +199,7 @@ async function main() {
     for (const dir of [result.workspaceDir, result.sessionsDir]) {
       assert.ok(fs.statSync(dir).isDirectory());
     }
+    validateConfig(result.configPath, "source-baseline");
     detail = "source-settings";
     const settings = {
       gateway: {
@@ -196,19 +208,13 @@ async function main() {
         port: 19769,
         auth: { mode: "token", token: randomBytes(32).toString("hex") },
       },
-      agents: {
-        defaults: {
-          heartbeat: { every: "0m" },
-        },
-      },
       plugins: { enabled: false },
       cron: { enabled: false },
     };
+    // The pinned releases retire agents.defaults.heartbeat; cron.enabled
+    // disables scheduled work without introducing that invalid legacy key.
     authorSettings(result.configPath, settings);
-    detail = "source-settings-validate";
-    const validation = JSON.parse(invoke(["config", "validate", "--json"]));
-    assert.equal(validation.valid, true);
-    assert.equal(validation.path, result.configPath);
+    validateConfig(result.configPath, "source-settings");
     detail = "source-settings-readback";
     assert.equal(JSON.parse(invoke(["config", "get", "gateway.bind", "--json"])), "loopback");
     assert.equal(

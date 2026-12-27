@@ -36,7 +36,6 @@ function profile(name, port, sourceSetting) {
       defaults: {
         workspace: path.join(state, "workspace"),
         skipBootstrap: true,
-        heartbeat: { every: "0m" },
       },
     },
     cron: { enabled: false },
@@ -110,6 +109,17 @@ function node(who, args) {
 }
 const cli = (who, ...args) => node(who, [launcher, ...args]);
 
+function validateConfig(who, phase) {
+  failedAt = phase + "-validate-command";
+  const output = cli(who, "config", "validate", "--json");
+  failedAt = phase + "-validate-json";
+  const validation = JSON.parse(output);
+  failedAt = phase + "-validate-valid";
+  assert.equal(validation.valid, true);
+  failedAt = phase + "-validate-path";
+  assert.equal(validation.path, who.config);
+}
+
 function setupGateway(who, role) {
   // Existing configs skip first-agent creation. Bootstrap only at the final
   // source or destination path, never against the staged archive.
@@ -136,12 +146,12 @@ function setupGateway(who, role) {
   for (const dir of [result.workspaceDir, result.sessionsDir]) {
     assert.ok(fs.statSync(dir).isDirectory());
   }
+  validateConfig(who, role + "-baseline");
   failedAt = role + "-settings";
+  // Both pinned releases have retired agents.defaults.heartbeat. Keep the
+  // generated roster and disable scheduled work with cron.enabled instead.
   authorSettings(who.config, who.settings);
-  failedAt = role + "-settings-validate";
-  const validation = JSON.parse(cli(who, "config", "validate", "--json"));
-  assert.equal(validation.valid, true);
-  assert.equal(validation.path, who.config);
+  validateConfig(who, role + "-settings");
   failedAt = role + "-settings-readback";
   assert.equal(JSON.parse(cli(who, "config", "get", "gateway.bind", "--json")), "loopback");
   assert.equal(JSON.parse(cli(who, "config", "get", "gateway.port", "--json")), who.port);

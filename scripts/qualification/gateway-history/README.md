@@ -41,6 +41,8 @@ relies on disposal of its VM.
   receipt, then adds only its settings to the generated JSON in private memory-backed
   storage. It keeps the generated agent roster and unrelated defaults. The stock CLI
   validates the config and reads back the bind mode and port before launch.
+  Validation also checks the untouched baseline. Failure markers distinguish the
+  command, JSON parsing, validity and path checks without printing config values.
   The standalone loopback Gateway creates two sessions.
   The probe injects two and three distinct assistant text messages with no
   model call. A workspace document, non-default setting and random Gateway

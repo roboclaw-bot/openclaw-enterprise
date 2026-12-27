@@ -68,7 +68,7 @@ async function main() {
       console.log(
         "Stock full and config-only backups both passed OpenClaw integrity verification.",
       );
-      for (const tag of ["before3", "after3"]) {
+      for (const tag of ["before3", "after3", "combined"]) {
         stage = tag + "-full";
         const full = await check(tag, archive);
         const doc = JSON.parse(full.stdout);
@@ -101,7 +101,7 @@ async function main() {
           noPrivate(accepted.stdout, cfg);
           assert.equal(JSON.parse(accepted.stdout).archiveVerified, true);
           console.log(tag + ": config-only must be refused: FAIL; CLI exit 0");
-          assert.notEqual(tag, "after3");
+          assert.fail("config-only capture is not eligible");
         }
       }
       stage = "damaged-backup";
@@ -109,13 +109,49 @@ async function main() {
         mode: 0o600,
         flag: "wx",
       });
-      await assert.rejects(check("after3", broken), (err) => {
-        assert.equal(err.stdout, "");
-        assert.match(err.stderr, /OpenClaw could not verify the backup/u);
-        noPrivate(err.stderr, broken);
-        return true;
-      });
-      console.log("after3: damaged backup refused; stdout empty, filename absent");
+      const emptyPath = join(root, "empty-path");
+      await mkdir(emptyPath, { mode: 0o700 });
+      for (const tag of ["before3", "after3", "before5", "combined"]) {
+        stage = tag + "-damaged-normal";
+        await assert.rejects(check(tag, broken), (err) => {
+          assert.equal(err.stdout, "");
+          noPrivate(err.stderr, broken);
+          assert.match(err.stderr, /OpenClaw could not verify the backup/u);
+          return true;
+        });
+        stage = tag + "-rejection-order";
+        await assert.rejects(
+          exec(
+            join(e.RUNNER_TEMP, tag + "-occ"),
+            ["agent", "import", "--check", "--archive", broken, "-o", "json"],
+            {
+              ...options,
+              env: {
+                ...env,
+                PATH: emptyPath,
+                OCC_NAMESPACE: e.OCC_NAMESPACE,
+                OCC_URL: e.OCC_URL,
+                OCC_SERVICE_KEY_FILE: e.OCC_SERVICE_KEY_FILE,
+              },
+            },
+          ),
+          (err) => {
+            assert.equal(err.stdout, "");
+            noPrivate(err.stderr, broken);
+            const old = tag === "before3" || tag === "before5";
+            assert.match(
+              err.stderr,
+              old ? /install the OpenClaw CLI/u : /local archive check failed/u,
+            );
+            console.log(
+              tag +
+                ": damaged stock archive refused; " +
+                (old ? "looked for verifier first" : "local check preceded verifier lookup"),
+            );
+            return true;
+          },
+        );
+      }
     } else {
       assert.equal(process.argv[2], "settings");
       // A standalone Gateway supports an explicitly authored JSON config. Keep the
@@ -162,7 +198,7 @@ async function main() {
       assert.equal(receipt.ok, true);
       assert.equal(receipt.sqliteInventoryVerified, true);
       assert.equal(receipt.symlinkCount, 0);
-      const { observeGatewayDraft } = await import(
+      const { observeGatewayDraft, resetObservation, installationReadAttempted } = await import(
         pathToFileURL(join(e.RUNNER_TEMP, "pinned-observer.mjs")).href
       );
       const preview = (tag, url, ...extra) =>
@@ -180,7 +216,8 @@ async function main() {
           "-o",
           "json",
         ]);
-      for (const tag of ["before4", "after4"]) {
+      for (const tag of ["before4", "after4", "combined"]) {
+        resetObservation();
         stage = tag + "-preview";
         let reply;
         let expectedOff;
@@ -191,17 +228,14 @@ async function main() {
           });
           expectedOff = true;
         } catch (err) {
-          if (
-            tag !== "before4" ||
-            !reply ||
-            err.code !== "ERR_ASSERTION" ||
-            !Array.isArray(err.actual) ||
-            err.actual.length !== 1 ||
-            err.actual[0] !== false
-          )
-            throw err;
-          expectedOff = false;
+          if (tag !== "before4" || reply || !installationReadAttempted()) throw err;
+          console.log(
+            "before4: attempted Installation read; Namespace-only observer refused the route, no validation claimed",
+          );
+          continue;
         }
+        assert.equal(installationReadAttempted(), false);
+        assert.equal(expectedOff, true);
         assert.equal(reply.stderr, "");
         noPrivate(reply.stdout, overridden);
         const d = JSON.parse(reply.stdout);
@@ -222,12 +256,13 @@ async function main() {
         console.log(
           tag + ": four effective main/default dispositions " + (fullMatch ? "PASS" : "FAIL"),
         );
-        if (tag === "after4") {
+        if (tag !== "before4") {
           assert.ok(expectedOff && fullMatch);
           assert.equal(d.sourceAccessChecked, false);
           assert.equal(Object.hasOwn(d, "sourceChecked"), false);
           console.log(
-            "after4: main verbosity kept (off submitted); default verbosity replaced; default model kept; main fallbacks omitted; sourceAccessChecked=false",
+            tag +
+              ": exact Namespace/agent-capabilities/validate route; main verbosity kept (off submitted); default verbosity replaced; default model kept; main fallbacks omitted; sourceAccessChecked=false",
           );
         }
       }

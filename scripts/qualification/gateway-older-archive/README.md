@@ -86,7 +86,7 @@ If the Pod fails, filter each container log before displaying it. Accept only
 complete lines that match this expression; do not print the raw logs:
 
 ```text
-^Older Gateway archive fixture failed at (environment|runtime-provenance|cli-entrypoint|source-baseline|source-baseline-result|source-settings|source-settings-readback|source-settings-validate|source-gateway|source-backup|source-verification|archive-handoff|target-verification)$
+^Older Gateway archive fixture failed at (environment|runtime-provenance|cli-entrypoint|source-baseline|source-baseline-result|source-settings|source-settings-readback|source-settings-validate|source-gateway|source-backup|source-verification|archive-handoff|target-verification|source-(baseline|settings)-validate-(command|json|valid|path))$
 ```
 
 The private handoff is the `handoff` memory volume: `/handoff/older.tar.gz` and
