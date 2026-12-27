@@ -10,6 +10,7 @@ import type { GatewayNodeEnrollment } from "../../apps/controller/src/gateway/no
 type DriverSelection = NonNullable<ConstructorParameters<typeof KubernetesComputeDriver>[1]>;
 
 interface TestKubernetesComputeDriverOptions {
+  images?: KubernetesComputeDriverOptions["images"] | undefined;
   channelDrivers?: DriverSelection["channelDrivers"];
   repositoryCredentials?: boolean | undefined;
   gatewayRuntime?: boolean | undefined;
@@ -45,6 +46,7 @@ export function createTestKubernetesComputeDriver(
   {
     repositoryCredentials = false,
     gatewayRuntime = false,
+    images = { gateway: "gateway:local", agent: "agent:local", requireImmutableDigest: false },
     // An Installation with runtime.channelEgress: isolated channel credentials and a reviewed proxy.
     channelRuntime = false,
     channelDrivers = slackChannelDrivers,
@@ -87,7 +89,7 @@ export function createTestKubernetesComputeDriver(
           }
         : {}),
       authentication,
-      images: { gateway: "gateway:local", agent: "agent:local", requireImmutableDigest: false },
+      images,
       resources: {
         gateway: resources,
         agent: resources,

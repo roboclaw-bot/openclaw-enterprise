@@ -34,7 +34,7 @@ interface RuntimeComputeDriver extends ComputeDriver {
 
 interface RuntimeComputeDriverOptions extends Pick<
   NonNullable<Parameters<typeof createTestKubernetesComputeDriver>[1]>,
-  "sandboxDriver" | "credentialDeliveryRegistration"
+  "sandboxDriver" | "credentialDeliveryRegistration" | "images"
 > {
   prepareRevision?: ComputeDriver["prepareRevision"] | undefined;
 }
@@ -48,6 +48,7 @@ export function createRuntimeComputeDriver(
     sandboxDriver: options.sandboxDriver,
     credentialDeliveryRegistration: options.credentialDeliveryRegistration,
     gatewayRuntime: true,
+    images: options.images,
     privateStatus: true,
   });
   const base = createReadyComputeDriver(compute.id);

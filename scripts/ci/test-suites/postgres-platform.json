@@ -674,6 +674,7 @@
     {
       "path": "tests/integration/postgres-agent-provisioning.test.ts",
       "expectedTests": [
+        "Gateway version status projects package refusals and withholds unknown queue codes",
         "provisioning API queues one job and replays only the exact same request",
         "provisioning status judges claim liveness by the database clock, not the controller clock",
         "provisioning worker creates the Configuration and Agent, then hands off one revision",
@@ -689,6 +690,7 @@
       ],
       "ownership": {
         "cases": {
+          "Gateway version status projects package refusals and withholds unknown queue codes": "agent/recover",
           "provisioning API queues one job and replays only the exact same request": "agent/first-start",
           "provisioning status judges claim liveness by the database clock, not the controller clock": "agent/first-start",
           "provisioning worker creates the Configuration and Agent, then hands off one revision": "agent/first-start",
