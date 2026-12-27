@@ -1,4 +1,4 @@
-name: Verify six registered Gateway queue and IAM cases in k3d
+name: Verify Stop ordering with a single shipping Gateway version worker
 
 on:
   push:
@@ -12,93 +12,72 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      # Publication receipt: openclaw/openclaw-enterprise run 50947169532, attempt 1.
-      RELEASE_SHA: 433db8334ceb6f1c23b4d0ababe67899fcb76112
-      OCC_DEVELOPMENT_CONTROLLER_IMAGE: ghcr.io/openclaw/openclaw-enterprise-controller@sha256:c1128b5b703869352842d7204c80ce3363079706a512b6af5051a4a7459a907d
-      OCC_KUBERNETES_RUNTIME_IMAGE: ghcr.io/openclaw/openclaw-enterprise-runtime@sha256:cc86cb57551c4ab3a0c9ac18967950f716af84a6700a5f6a867f53c4b5d163b2
       OCC_DEVELOPMENT_CONTROL_PLANE: kubernetes
       OCC_DEVELOPMENT_COMPUTE_DRIVER: kubernetes
-      OCC_DEVELOPMENT_CONTAINER_ENGINE: docker
       OCC_DEVELOPMENT_SANDBOX_DRIVER: openshell
+      OCC_DEVELOPMENT_CONTAINER_ENGINE: docker
+      PROOF_PUBLISHED_RUNTIME: ghcr.io/openclaw/openclaw-enterprise-runtime@sha256:cc86cb57551c4ab3a0c9ac18967950f716af84a6700a5f6a867f53c4b5d163b2
     steps:
       - name: Start job budget
-        run: echo "CATALOG_START=$(date +%s)" >> "$GITHUB_ENV"
+        run: echo "PROOF_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 32
+          fetch-depth: 0
           path: validation
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: openclaw/openclaw-enterprise
-          ref: ${{ env.RELEASE_SHA }}
-          persist-credentials: false
-          path: release
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24.22.1"
           package-manager-cache: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version-file: release/go.mod
+          go-version-file: validation/go.mod
           cache: false
-      - name: Prepare the release CLI and stack tools
-        id: release_inputs
+      - name: Pin revision, chart and helper (candidate)
+        run: bash validation/scripts/qualification/gateway-target-version/run inputs candidate
+      - name: Build shipping CLI and controller, stage unchanged runtime (candidate)
+        run: bash validation/scripts/qualification/gateway-target-version/run images candidate
+      - name: Start and check the disposable OpenShell stack (candidate)
+        run: bash validation/scripts/qualification/gateway-target-version/run up candidate
+      - name: Verify API, single worker, migration and mounted runtime (candidate)
+        run: bash validation/scripts/qualification/gateway-target-version/run attest candidate
+      - name: Prove durable version and Stop ordering (candidate)
+        id: candidate_test
+        run: bash validation/scripts/qualification/gateway-target-version/run stop candidate
+      - name: Tear down and verify run-owned resources (candidate)
+        id: candidate_down
+        if: ${{ always() && env.PROOF_START != '' }}
+        timeout-minutes: 3
+        run: bash validation/scripts/qualification/gateway-target-version/run down candidate
+      - name: Admit baseline only after candidate cleanup and with time for a second stack
+        id: budget
+        if: ${{ !cancelled() && steps.candidate_test.outcome == 'success' && steps.candidate_down.outcome == 'success' }}
         run: |
           set -euo pipefail
-          test "$(git -C release rev-parse HEAD)" = "$RELEASE_SHA"
-          (cd release && go build -trimpath -o bin/occ ./cmd/occ && bash scripts/ci/setup-tools.sh k3d) >/dev/null 2>&1
-          echo "OCC_DEVELOPMENT_STATE_DIRECTORY=$RUNNER_TEMP/disposable-state" >> "$GITHUB_ENV"
-      - name: Pin six registered cases and prepare frozen test dependencies
-        timeout-minutes: 5
-        run: bash validation/scripts/qualification/gateway-iam-audit/run prepare
-      - name: Verify published controller and runtime
-        id: images
-        run: |
-          set -euo pipefail
-          for image in "$OCC_DEVELOPMENT_CONTROLLER_IMAGE" "$OCC_KUBERNETES_RUNTIME_IMAGE"; do
-            docker pull --quiet "$image" >/dev/null 2>&1
-            test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$RELEASE_SHA"
-          done
-          core=8ed97a8df5fed1fa52fe6684302fe71728d0d2fe
-          test "$(jq -r .commit release/deploy/runtime/openclaw-source.json)" = "$core"
-          test "$(docker image inspect -f '{{index .Config.Labels "org.openclaw.image.revision"}}' "$OCC_KUBERNETES_RUNTIME_IMAGE")" = "$core"
-          echo "Catalog: release image provenance verified"
-      - name: Start the published loopback OpenShell stack
-        working-directory: release
-        timeout-minutes: 10
-        run: |
-          set -euo pipefail
-          umask 077
-          guard="$GITHUB_WORKSPACE/validation/scripts/qualification/gateway-catalog/stack.py"
-          python3 -I "$guard" claim
-          modules() {
-            local m present
-            for m in iptable_nat iptable_filter iptable_mangle br_netfilter; do
-              present=false
-              if test -d "/sys/module/$m" || grep -q "^$m " /proc/modules 2>/dev/null; then present=true; fi
-              printf 'Catalog: modules %s %s=%s\n' "$1" "$m" "$present"
-            done
-          }
-          modules before
-          rc=0
-          {
-            sudo modprobe --all iptable_nat iptable_filter iptable_mangle br_netfilter
-          } >/dev/null 2>&1 || rc=$?
-          modules after
-          if (( rc != 0 )); then echo 'Catalog: failed stage=hosted-network-preflight'; exit 1; fi
-          python3 -I "$guard" up
-      - name: Run four member cases and two registered dependency cases
-        run: |
-          set -euo pipefail
-          budget=$((CATALOG_START + 1445 - $(date +%s)))
-          (( budget > 0 )) || { echo "Catalog: qualification budget exhausted"; exit 1; }
-          timeout --kill-after=5s "${budget}s" bash validation/scripts/qualification/gateway-iam-audit/run prove
-      - name: Remove and verify the owned Pod and namespace
-        if: always()
-        timeout-minutes: 2
-        run: bash validation/scripts/qualification/gateway-iam-audit/run cleanup
-      - name: Stop the stock OpenShell stack
-        if: always()
-        run: python3 -I validation/scripts/qualification/gateway-catalog/stack.py down
+          if (( $(date +%s) - PROOF_START < 750 )); then
+            echo 'admit=yes' >> "$GITHUB_OUTPUT"
+          else
+            echo 'Stop baseline: not run; reserved teardown and minimum stack budget'
+          fi
+      - name: Pin revision, chart and helper (baseline)
+        if: ${{ steps.budget.outputs.admit == 'yes' && success() }}
+        run: bash validation/scripts/qualification/gateway-target-version/run inputs baseline
+      - name: Build shipping CLI and controller, stage unchanged runtime (baseline)
+        if: ${{ steps.budget.outputs.admit == 'yes' && success() }}
+        run: bash validation/scripts/qualification/gateway-target-version/run images baseline
+      - name: Start and check the disposable OpenShell stack (baseline)
+        if: ${{ steps.budget.outputs.admit == 'yes' && success() }}
+        run: bash validation/scripts/qualification/gateway-target-version/run up baseline
+      - name: Verify API, single worker, migration and mounted runtime (baseline)
+        if: ${{ steps.budget.outputs.admit == 'yes' && success() }}
+        run: bash validation/scripts/qualification/gateway-target-version/run attest baseline
+      - name: Prove durable version and Stop ordering (baseline)
+        id: baseline_test
+        if: ${{ steps.budget.outputs.admit == 'yes' && success() }}
+        run: bash validation/scripts/qualification/gateway-target-version/run stop baseline
+      - name: Tear down and verify run-owned resources (baseline)
+        id: baseline_down
+        if: ${{ always() && steps.budget.outputs.admit == 'yes' }}
+        timeout-minutes: 3
+        run: bash validation/scripts/qualification/gateway-target-version/run down baseline

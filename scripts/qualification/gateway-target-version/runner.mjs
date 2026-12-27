@@ -29,8 +29,8 @@ import {
   clusterTarget,
 } from "./context.mjs";
 import { stageRuntime, attestRegistryDetach, attestMountedRuntime } from "./runtime-manifest.mjs";
-import { sdkInputs, sdkRun } from "./registry-pair.mjs";
-import { runCase } from "./cases.mjs";
+
+import { stopCase } from "./stop-order.mjs";
 import { assertionLocation } from "./shipping-diagnostics.mjs";
 import { launch } from "./launch-diagnostics.mjs";
 import { inspectFailedInitialization } from "./failed-startup.mjs";
@@ -59,75 +59,64 @@ function inputs() {
     assert.equal(git(dir, "rev-parse", "HEAD^{tree}"), tree);
     cleanImageSource(dir);
   }
-  const parents = [
-    "c60b3f9eee4025eedf506d0ae1fd0d01e091152f",
-    "b2c55992daa92d9791942fb89aeefaec7ca7d704",
-    "dc491fb34802ded10d1af8b59ecbd73c3af76b3c",
-    "1031dab014d81ec78bd03015267956f68a7984eb",
-    "d99f6c1327d6f0f69ff1e94d6180d64d7e30a276",
-    "6dffd6490cf30b8a27c1ffc2adce4631026dcc12",
-    "eea0d82962ec6c51c0974369538a6edc81d733e1",
-    "b4bdfc4e142d2e650505988dc6e7c13657746fd8",
-    "a083e2e3cbf7b300836c547e224871902bd30438",
-    "169d6af58a90b80eb23f62b03dbdacac6699d905",
-    "8d4508c4f6e0070db3e3755907009df54e537d4f",
-    "002ce9c5c047b2162553dc1421469d49095c2b54",
-    "cc682270357b34fa1374b0417ba3c86fcdaa990f",
-    "9fc973d7de46cd0adf8c01cd3366ee5e69ac580c",
-    "605eecef23f0bc878805a1beadb522f21e2e65b7",
-    "ddd32df8452c3747059ebc31fbe03d06de24ced7",
-    "7c0c1e79b3b6ba40f2e0f92f1352f0608cc91585",
-    "a09d1a85386e8373e11a93bb016aad3713b892fc",
-  ];
-  for (const [i, parent] of parents.entries())
-    assert.equal(git(src, "rev-parse", "HEAD~" + (i + 1)), parent);
+  const fixed = "0f3db8e7bcbbe54fa62af65eccf16b317e60dcaa",
+    baseline = "b0dbf8ae82f3e4d9f467a055c083ac8845f003f2";
   assert.equal(
-    git(src, "rev-parse", "ddd32df8452c3747059ebc31fbe03d06de24ced7^2"),
-    "364126c3dab8bb2e9c6ee19877822ae1df2e0722",
+    git(checkout, "show", "-s", "--format=%P", "HEAD"),
+    "4161e76ada18486dc7dccb6e5671b617cbee50d9",
+  );
+  assert.equal(git(checkout, "rev-parse", "4161e76a~1^2"), fixed);
+  git(checkout, "merge-base", "--is-ancestor", baseline, fixed);
+  const old = env.STOP_SIDE === "baseline";
+  assert.equal(candidate, old ? baseline : fixed);
+  assert.equal(
+    env.CANDIDATE_TREE,
+    old ? "470e8cfec1c2c9b16c339d3eb3458eb526ab25a4" : "0667cf0a3c3930649919aeec911be4f5b8a4d8e5",
+  );
+  assert.equal(env.HELPER_BLOB, "e69f8eb9cd1ac985ba410e443cff4a42874885fe");
+  assert.equal(
+    git(checkout, "rev-parse", fixed + ":tests/helpers/gateway-import-version.ts"),
+    env.HELPER_BLOB,
   );
   assert.equal(
-    git(src, "diff", "--name-only", "HEAD^", "HEAD"),
-    "migrations/meta/_canonical-history.json",
+    git(checkout, "rev-parse", fixed + ":tests/integration/dev-up-openshell-k3d-real.test.mjs"),
+    "a5f7ad3320947e9742f2eb90cdd8aa24e07f9574",
   );
-  for (const [path, blob] of Object.entries({
-    "apps/controller/src/worker.ts": "629b21aaa8e3deaefa2358ffadeea34260dad779",
-    "apps/controller/src/drivers/compute/ownership-failure.ts":
-      "f3c02f25c1c990d9ffeea79cdde3884352a8b16c",
-    "apps/controller/src/drivers/compute/kubernetes/gateway-version.ts":
-      "dec5a29289abc9e371545ec116307db4aa80ab03",
-    "apps/controller/src/drivers/compute/kubernetes/gateway-version-image.ts":
-      "18ba69d42943f1f4fd8f1fd7a79a60f4b9c7ae90",
+  // Both tested revisions invoke the same unmodified helper, from the reviewed candidate.
+  const hp = join(root, "stop-helper.mts");
+  fs.writeFileSync(
+    hp,
+    exec("git", ["-C", checkout, "show", fixed + ":tests/helpers/gateway-import-version.ts"], {
+      encoding: null,
+    }),
+    { flag: "wx", mode: 0o600 },
+  );
+  assert.equal(git(checkout, "hash-object", hp), env.HELPER_BLOB);
+  for (const [path, id] of Object.entries({
+    "deploy/helm/openclaw-enterprise": env.CHART_TREE,
+    "scripts/build-controller.ts": "3323b2b8c07a67ff804a207f9bcc5bf4b6622139",
+    "internal/occcli/agent_import_version.go": "cfaa9202751298198318db5277b07105d8637a12",
+    "internal/occdev/registry_k3d.go": "de174620c5cca4f672742c36108448d1b69f6322",
     "scripts/ci/k3d-quickstart/loopback-image-registry.ts":
       "746fd7150ad15469a0e90309eb1ae10018a02c91",
-    "internal/occdev/registry_k3d.go": "de174620c5cca4f672742c36108448d1b69f6322",
-    "tests/helpers/gateway-import-version.ts": env.HELPER_BLOB,
-    "deploy/helm/openclaw-enterprise": env.CHART_TREE,
-    "packages/occ/src/state/postgres-work-queue.ts": "dfc23efb6522ef2bc07fbc788b64446c275e44d0",
-    "tests/integration/postgres-migration-compatibility.test.mjs":
-      "051ce546acddda45587a94835b04ed379498ad10",
-    migrations: "16607c2be7d13e77e459a2f0909454313e08fe19",
-    "migrations/meta/_canonical-history.json": "f9de9a44ed24191b83f045c2e0c81b68de297681",
-    "scripts/migration-history.mjs": "3a1032f293523ccbd070964097d0d2c6c64a8864",
-    "migrations/0166_gateway_version_checks.sql": "15366291522c614773a3ec79a87a6482beda72f3",
-    "migrations/meta/_journal.json": "59acb10a027ea0799a88d21ac1bdecaac8fd29ac",
-    "tests/conformance/kubernetes-client.test.ts": "2ab0522208d67402edf6dc6ccaf347ca8b7c8d12",
-    "tests/integration/dev-up-openshell-k3d-real.test.mjs":
-      "c5ebde88a814999078028050011dc8a0e63b0d17",
-    "migrations/0167_gateway_version_placements.sql": "134a91746c31007c3aae206e2d78f1fb3f548d87",
-    "tests/integration/postgres-agent-provisioning.test.ts":
-      "40b2170b719ade225db140d1ab84a234ec1bfa74",
-    "tests/integration/postgres-agent-provisioning-dependency-cases.ts":
-      "13d223c9443e230ee8dbeced895d8451caf7958d",
-    "apps/controller/src/drivers/compute/kubernetes/index.ts":
-      "b50fc6db861ef39d0e801a92e3da2eb5c12a8768",
-    "packages/occ/src/state/postgres-state.ts": "0e4744a769418e7c6f1cf2116604a2fa5e3f54bf",
-  })) {
-    assert.match(blob, /^[0-9a-f]{40}$/);
-    assert.equal(git(src, "rev-parse", "HEAD:" + path), blob);
-  }
+    "packages/occ/src/state/postgres-audit-delivery.ts": "f7d45195678afaa1f912aa5aa2ad34febfe91b6f",
+    "packages/occ/src/state/postgres-work-queue.ts": old
+      ? "5b94b8c8212d136df76752c6a389388060f10101"
+      : "1d2efe89ac405a89386e62717343d9047234c3c4",
+    "apps/controller/src/worker.ts": old
+      ? "bb15156ae104097e02ed8dbd2512331a0e0f0350"
+      : "06351d896768a8e368adb58c919a129d2fd6a5e4",
+    migrations: old
+      ? "c1f7d47476f50fdfcaca6fbb3db159aa3910a35f"
+      : "eeb63ed19d9ad9afe0b4eec3d93e61679480bacb",
+    "migrations/meta/_canonical-history.json": old
+      ? "b9197b7e1634579a25aecca4a2224043b060719d"
+      : "d1cdf7904e2c573ddb9b147c038c93a430255f57",
+  }))
+    assert.equal(git(src, "rev-parse", "HEAD:" + path), id);
   assert.equal(
-    git(checkout, "rev-parse", "HEAD:scripts/qualification/gateway-older-archive"),
-    "9c0de081da14c02cb5ffd155ea3813caf094154c",
+    json(join(src, "migrations/meta/_canonical-history.json")).entries.length,
+    old ? 164 : 166,
   );
   assert.equal(
     fs.realpathSync(env.OCC_DEVELOPMENT_CHART_REF),
@@ -135,7 +124,7 @@ function inputs() {
   );
   assert.equal(
     json(join(src, "migrations/meta/_journal.json")).entries.at(-1).tag,
-    "0167_gateway_version_placements",
+    old ? "0166_gateway_version_checks" : "0168_gateway_version_continuations",
   );
   mark("tools");
   quiet("bash", ["scripts/ci/setup-tools.sh", "k3d"], { cwd: src });
@@ -148,6 +137,8 @@ async function images() {
     assert.ok(stamp.includes("vcs.revision=" + rev) && stamp.includes("vcs.modified=false"));
   }
   mark("build-controller");
+  assert.equal(docker("image", "ls", "-q", "--filter", "reference=" + imageName), "");
+  assert.equal(docker("ps", "-aq", "--filter", "name=^/" + regName + "$"), "");
   cleanImageSource(src);
   const base = json(join(src, "scripts/ci/test-suites/images-packaging.json")).prepare.defaultEnv
     .NODE_BASE_IMAGE;
@@ -223,14 +214,15 @@ async function up() {
   assert.ok(reg.State.Running);
   save(join(root, "cluster.json"), name);
   step("modprobe");
-  quiet("sudo", [
-    "modprobe",
-    "--all",
-    "iptable_nat",
-    "iptable_filter",
-    "iptable_mangle",
-    "br_netfilter",
-  ]);
+  if (env.STOP_SIDE === "candidate")
+    quiet("sudo", [
+      "modprobe",
+      "--all",
+      "iptable_nat",
+      "iptable_filter",
+      "iptable_mangle",
+      "br_netfilter",
+    ]);
   step("launch-environment");
   const e = launchEnv();
   assert.equal(e.OCC_DEVELOPMENT_CONTROLLER_IMAGE, images.controller);
@@ -332,7 +324,7 @@ function attest() {
       }
     }
   }
-  mark("migration-0167");
+  mark("migration");
   const ns = s.platformNamespace;
   const job = JSON.parse(
     k("-n", ns, "get", "job", "openclaw-enterprise-initialization", "-o", "json"),
@@ -402,7 +394,7 @@ function attest() {
   const rows = cli("namespace", "list").filter((x) => x.name === "default" && x.status === "ready");
   assert.equal(rows.length, 1);
   assert.match(rows[0].id, /^[A-Za-z0-9_-]+$/);
-  assert.ok(workers.length > 0 && workers.length <= 8);
+  assert.equal(workers.length, 1);
   save(join(root, "binding.json"), { namespaceId: rows[0].id, targetVersion: p.version, workers });
   console.log(
     "Target version: API and worker image IDs verified; candidate migration completed; installed target 2026.12.14",
@@ -436,6 +428,7 @@ function down() {
       }
       assert.equal(docker("ps", "-aq", "--filter", "label=k3d.cluster=" + name), "");
       assert.equal(docker("network", "ls", "-q", "--filter", "name=^k3d-" + name + "$"), "");
+      assert.equal(docker("volume", "ls", "-q", "--filter", "label=k3d.cluster=" + name), "");
     });
   clean(() => {
     for (const id of docker("ps", "-aq", "--filter", "label=oce.version-owner=" + owner)
@@ -456,7 +449,82 @@ function down() {
       const r = inspect("container", id);
       assert.equal(r.Name, "/" + regName);
       assert.equal(r.Config.Labels["openclaw.dev/quickstart-image-owner"], owner);
+      const ports = r.NetworkSettings.Ports["5000/tcp"];
+      assert.equal(ports?.length, 1);
+      assert.equal(ports[0].HostIp, "127.0.0.1");
+      assert.match(ports[0].HostPort, /^[1-9][0-9]{0,4}$/);
+      const ep = "127.0.0.1:" + ports[0].HostPort;
+      // Remove names belonging to this run's registry, never an image by ID.
+      const refs = docker(
+        "image",
+        "ls",
+        "--digests",
+        "--format",
+        "{{.Repository}} {{.Tag}} {{.Digest}}",
+      )
+        .split("\n")
+        .map((x) => x.split(" "))
+        .filter(([repo]) => [ep + "/oce-controller", ep + "/oce-runtime"].includes(repo));
+      for (const [repo, tag, dig] of refs) {
+        assert(tag === "<none>" || tag === owner);
+        assert(dig === "<none>" || /^sha256:[a-f0-9]{64}$/.test(dig));
+        if (tag === owner)
+          assert.equal(
+            inspect("image", repo + ":" + owner).Config.Labels["org.opencontainers.image.revision"],
+            repo.endsWith("/oce-runtime") ? release : candidate,
+          );
+        if (dig !== "<none>")
+          assert.equal(
+            inspect("image", repo + "@" + dig).Config.Labels["org.opencontainers.image.revision"],
+            repo.endsWith("/oce-runtime") ? release : candidate,
+          );
+      }
+      for (const [repo, tag] of refs.filter((x) => x[1] === owner))
+        docker("image", "rm", "--no-prune", repo + ":" + tag);
+      const remain = docker(
+        "image",
+        "ls",
+        "--digests",
+        "--format",
+        "{{.Repository}} {{.Tag}} {{.Digest}}",
+      )
+        .split("\n")
+        .map((x) => x.split(" "))
+        .filter(([repo]) => [ep + "/oce-controller", ep + "/oce-runtime"].includes(repo));
+      for (const [repo, tag, dig] of remain) {
+        assert(tag === "<none>" && /^sha256:[a-f0-9]{64}$/.test(dig));
+        docker("image", "rm", "--no-prune", repo + "@" + dig);
+      }
+      assert(
+        !docker("image", "ls", "--digests", "--format", "{{.Repository}}")
+          .split("\n")
+          .some((repo) => [ep + "/oce-controller", ep + "/oce-runtime"].includes(repo)),
+      );
+      const registry = inspect("container", id),
+        vols = registry.Mounts.filter((x) => x.Type === "volume").map((x) => x.Name);
       docker("rm", "-fv", id);
+      const names = docker("volume", "ls", "-q").split(/\s+/);
+      assert(vols.every((v) => !names.includes(v)));
+    }
+    assert.equal(
+      docker("ps", "-aq", "--filter", "label=openclaw.dev/quickstart-image-owner=" + owner),
+      "",
+    );
+    assert.equal(docker("ps", "-aq", "--filter", "label=oce.version-owner=" + owner), "");
+  });
+  clean(() => {
+    const tags = docker("image", "ls", "-q", "--filter", "reference=" + imageName);
+    if (tags) {
+      assert.equal(
+        inspect("image", imageName).Config.Labels["org.opencontainers.image.revision"],
+        candidate,
+      );
+      docker("image", "rm", "--no-prune", imageName);
+    }
+    if (fs.existsSync(src)) {
+      assert.equal(git(src, "rev-parse", "HEAD"), candidate);
+      cleanImageSource(src);
+      git(checkout, "worktree", "remove", src);
     }
   });
   clean(() => fs.rmSync(ram, { recursive: true }));
@@ -464,6 +532,10 @@ function down() {
     fs.rmSync(root, { recursive: true });
   } // retain intact state for stock cleanup on failure; VM is ephemeral
   assert.equal(failed, false);
+  assert.ok(!fs.existsSync(src) && !fs.existsSync(root) && !fs.existsSync(ram));
+  console.log(
+    "Stop " + env.STOP_SIDE + ": stack, owned registry, extractors and private state removed",
+  );
 }
 try {
   assert.equal(origin, "roboclaw-bot/openclaw-enterprise");
@@ -481,20 +553,11 @@ try {
     case "up":
       await up();
       break;
-    case "registry-inputs":
-      await sdkInputs(mark);
-      break;
-    case "registry-before":
-    case "registry-after":
-      sdkRun(phase, mark);
-      break;
     case "attest":
       attest();
       break;
-    case "refusals":
-    case "equal":
-    case "older":
-      await runCase(phase, mark);
+    case "stop":
+      await stopCase(mark);
       break;
     case "down":
       down();

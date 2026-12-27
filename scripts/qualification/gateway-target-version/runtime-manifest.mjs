@@ -9,7 +9,6 @@ import {
   repository,
   index,
   child,
-  old,
   release,
   core,
   exec,
@@ -89,7 +88,6 @@ export function stageRuntime(controller) {
     return found[0];
   }
   const desc = publishedChild(index, child);
-  publishedChild("sha256:0de8b9edaae5e38b3231bc9cd47746fae5b14772711e221201e0f5bc3269f691", old);
   const from = raw(child);
   const m = platform(from);
   assert.equal(from.length, desc.size);
