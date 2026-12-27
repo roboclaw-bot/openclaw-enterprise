@@ -17,7 +17,7 @@ export CATALOG_SRC="$GITHUB_WORKSPACE/measurement"
 validation="$GITHUB_WORKSPACE/validation"
 release="$GITHUB_WORKSPACE/release"
 export OCC_DEVELOPMENT_STATE_DIRECTORY="$RUNNER_TEMP/disposable-state"
-candidate=04a3e7735aff52a0a32d617bdab7c46d32bb21e2
+candidate=b0dbf8ae82f3e4d9f467a055c083ac8845f003f2
 baseline=2b3149127eb1c704e292f8397b12097525bd0610
 [[ $(git -C "$validation" rev-parse HEAD) == "$GITHUB_SHA" && $(git -C "$release" rev-parse HEAD) == 433db8334ceb6f1c23b4d0ababe67899fcb76112 ]]
 [[ $(realpath -e "$RUNNER_TEMP") == "$RUNNER_TEMP" ]]
@@ -37,13 +37,14 @@ invoke(){
 case "$1" in
  prepare)
    stage=immutable-source
-   [[ $(git -C "$validation" show -s --format=%P HEAD) == e991a42a285f31edc96670d020e088e7f1bcd725 &&
-      $(git -C "$validation" show -s --format=%P HEAD^) == "caa4ee2df1ed5b00be05c784cd92911d0f356cb9 $candidate" &&
-      $(git -C "$validation" rev-parse "$candidate^") == "$baseline" &&
+   [[ $(git -C "$validation" show -s --format=%P HEAD) == "2533ae7cf0e966a2d469ade50655d48e16074c5f $candidate" &&
+      $(git -C "$validation" rev-parse "$candidate^") == 9a6ab137277e429c9a266f02d8f264b7ae6cab08 &&
+      $(git -C "$validation" rev-parse "$candidate~2") == 04a3e7735aff52a0a32d617bdab7c46d32bb21e2 &&
+      $(git -C "$validation" rev-parse "$candidate~3") == "$baseline" &&
       $(git -C "$validation" rev-parse "$baseline^{tree}") == afc472f49a2aaa96b2e00975d46e47efc0c4cdd3 &&
       $(git -C "$validation" rev-parse HEAD:scripts/qualification/gateway-catalog/pod.mjs) == c3f93fb826772c6a7300a05c853060b44ecc1604 ]]
    git -C "$validation" worktree add --quiet --detach "$CATALOG_SRC" "$candidate"
-   [[ $(git -C "$CATALOG_SRC" rev-parse 'HEAD^{tree}') == 0145bbf94364eafe28555e848e567d4e9fee1316 &&
+   [[ $(git -C "$CATALOG_SRC" rev-parse 'HEAD^{tree}') == 470e8cfec1c2c9b16c339d3eb3458eb526ab25a4 &&
       $(git -C "$CATALOG_SRC" rev-parse HEAD:migrations) == c1f7d47476f50fdfcaca6fbb3db159aa3910a35f &&
       $(git -C "$CATALOG_SRC" rev-parse HEAD:tests/fixtures/migrations/provider-completed) == 619f5f8d680d2db3553c5a7db188c9f9baae8fed ]]
    stage=frozen-dependencies

@@ -25,19 +25,18 @@ const title = "a queued Gateway version check audits the exact Namespace create 
 const outage =
   "a queued Gateway version check reports an unavailable IAM read without auditing a denial";
 const baseline = "2b3149127eb1c704e292f8397b12097525bd0610";
-const candidate = "04a3e7735aff52a0a32d617bdab7c46d32bb21e2";
+const candidate = "b0dbf8ae82f3e4d9f467a055c083ac8845f003f2";
 const overlays = {
-  [file]: "8d7206d3df3acc2beba6bc16bbbaaedd5c91076c",
+  [file]: "974a46560c1c370264863ec5e5b61ccc0c8b0bc1",
   "tests/integration/postgres-agent-provisioning-fixture.ts":
     "9e1352db0f9d94e0e0fd4a2d5387d898a3eb276c",
-  "internal/occcli/agent_import_test.go": "d05a09ac85d3345b014335417ad068f8f36720fb",
 };
 function checkSource(side) {
   const old = side === "before";
   assert.equal(git("rev-parse", "HEAD"), old ? baseline : candidate);
   assert.equal(
     git("rev-parse", "HEAD^{tree}"),
-    old ? "afc472f49a2aaa96b2e00975d46e47efc0c4cdd3" : "0145bbf94364eafe28555e848e567d4e9fee1316",
+    old ? "afc472f49a2aaa96b2e00975d46e47efc0c4cdd3" : "470e8cfec1c2c9b16c339d3eb3458eb526ab25a4",
   );
   assert.equal(git("diff", "--cached", "--name-only"), "");
   assert.equal(git("ls-files", "--others", "--exclude-standard"), "");
@@ -48,6 +47,9 @@ function checkSource(side) {
   assert.equal(git("rev-parse", "HEAD:migrations"), "c1f7d47476f50fdfcaca6fbb3db159aa3910a35f");
   for (const [p, h] of Object.entries({
     ...overlays,
+    "internal/occcli/agent_import_test.go": old
+      ? "181b7bac62715825ec54908f2a634135cf202971"
+      : "d05a09ac85d3345b014335417ad068f8f36720fb",
     "apps/controller/src/worker.ts": old
       ? "fe2419ce8b475c802b0256970656c9d27e71495d"
       : "bb15156ae104097e02ed8dbd2512331a0e0f0350",
@@ -105,7 +107,7 @@ function nodeVerdict(tap, side, rc) {
   };
   if (
     !tap.includes("ERR_ASSERTION") ||
-    !tap.includes("postgres-agent-provisioning-member.test.ts:578:")
+    !tap.includes("postgres-agent-provisioning-member.test.ts:585:")
   )
     return false;
   const terminal = {

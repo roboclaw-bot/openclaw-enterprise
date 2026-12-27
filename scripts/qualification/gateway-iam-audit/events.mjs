@@ -16,6 +16,9 @@ const sites = [
   "worker.ts",
   "postgres-work-queue.ts",
   "native-iam.ts",
+  "postgres-native-iam.ts",
+  "iam-policy-operations.ts",
+  "development-postgres.ts",
   "postgres.ts",
 ];
 const types = new Set([
@@ -43,6 +46,9 @@ const terminal = (reason_code) => ({
 const typesafeEqual = (obj, expected) =>
   obj !== null && typeof obj === "object" && isDeepStrictEqual({ ...obj }, expected);
 function classify(msg, code) {
+  // Same role/binding pattern asserted in the stock default-users startup test.
+  if (/role_config_owner[^\r\n]{0,512}binding_owner_/u.test(msg))
+    return "configured-owner-role-in-use";
   if (msg.includes("Timed out waiting for the queued Gateway version IAM read to fail."))
     return "wait-outage-timeout";
   if (/Timed out waiting for Namespace .* to become ready/.test(msg))

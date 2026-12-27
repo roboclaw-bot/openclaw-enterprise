@@ -1,11 +1,11 @@
 import { fileURLToPath } from "node:url";
 export const reporter = fileURLToPath(new URL("./events.mjs", import.meta.url));
 const classes =
-  "wait-outage-timeout|namespace-setup-timeout|test-timeout|idle-pool-error|unexpected-disconnect|closed-client|pending-promise|other-wait-timeout|aborted|client-reuse|transaction|module-setup|assertion|test-failure|unknown";
+  "configured-owner-role-in-use|wait-outage-timeout|namespace-setup-timeout|test-timeout|idle-pool-error|unexpected-disconnect|closed-client|pending-promise|other-wait-timeout|aborted|client-reuse|transaction|module-setup|assertion|test-failure|unknown";
 const typ =
   "testCodeFailure|testTimeoutFailure|testAborted|cancelledByParent|uncaughtException|unhandledRejection|hookFailed|subtestsFailed|testPromiseFailure|testCodeTimeout|unknown";
 const files =
-  "postgres-agent-provisioning-member\\.test\\.ts|postgres-agent-provisioning-fixture\\.ts|postgres-agent-provisioning-setup\\.ts|wait-for\\.ts|worker\\.ts|postgres-work-queue\\.ts|native-iam\\.ts|postgres\\.ts";
+  "postgres-agent-provisioning-member\\.test\\.ts|postgres-agent-provisioning-fixture\\.ts|postgres-agent-provisioning-setup\\.ts|wait-for\\.ts|worker\\.ts|postgres-work-queue\\.ts|native-iam\\.ts|postgres-native-iam\\.ts|iam-policy-operations\\.ts|development-postgres\\.ts|postgres\\.ts";
 const safe = new RegExp(
   "^(?:case=(?:denial|outage|other) (?:result=(?:pass|fail|skip|todo)|event=(?:enqueue|start)|duration=(?:lt1s|lt10s|lt30s|lt60s|ge60s|unknown)|error-kind=(?:TypeError|RangeError|AssertionError|AggregateError)|failure-type=(?:" +
     typ +
@@ -57,7 +57,7 @@ export function observe(r, side, print) {
     sumOK &&
     (!old ||
       (all.includes("case=outage expected-actual=exact-baseline-row") &&
-        all.includes("case=outage frame=postgres-agent-provisioning-member.test.ts:578")));
+        all.includes("case=outage frame=postgres-agent-provisioning-member.test.ts:585")));
   for (const name of ["denial", "outage"])
     if (!results.some((x) => x.startsWith("case=" + name + " ")))
       print("case=" + name + " result=not-reported");
