@@ -88,13 +88,24 @@ Attach is not part of this plan.
   placements before upload. Keep storage and helper execution inside
   [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts).
   Use an isolated Job without a service account token or network access.
-- Before receiving data, require the [protected staging contract](../rfcs/20261227-gateway-import.md#protect-the-archive-and-every-temporary-copy).
-  Give the Job a read-only root and a per-import encrypted volume. Resolve
-  `os.tmpdir()`, the restore target, home and database scratch under that mount.
-  Verify that extraction and conversion cannot fall back to node storage.
-  Count the archive, expanded snapshots, journals and outputs together. Test
-  quota exhaustion, cleanup after a killed Job and expired unclaimed previews.
-  The worker must reconcile abandoned volumes and keys (AC-6).
+- Qualify [protected staging](../rfcs/20261227-gateway-import.md#protect-the-archive-and-every-temporary-copy)
+  before accepting bytes. Test a fresh, exclusive ext4 filesystem per import
+  with a hard capacity limit and [fscrypt v2](https://docs.kernel.org/filesystems/fscrypt.html).
+  Refuse shared filesystems and [local-path](https://github.com/rancher/local-path-provisioner#cons).
+  Compute records the volume identity and verifies exclusive access and
+  capacity before key creation. The helper installs a fresh key in the
+  filesystem keyring, wipes its copy and verifies the empty directory's
+  policy. Save only the key identifier before upload. Require a read-only
+  root. Verify the working directory, home, OS temporary
+  directory, restore target and SQLite scratch all use that encrypted tree.
+  Fill it with simultaneous copies to verify the limit.
+- Kill the helper at each step. Fence writers, close files and remove the key
+  as the same user on the original filesystem. Require kernel status `ABSENT`
+  and verified volume disposal. Busy files, other claims or missing evidence
+  keep cleanup pending. For a crash before recording the identifier, require
+  proof of final unmount and destruction of that exclusive filesystem. A
+  deleted Pod or claim proves neither. Refuse providers without this evidence.
+  Never resume a preview after key loss. Test these failures on k3d (AC-6).
 - Compute hashes the immutable upload with SHA-256. Return that digest, distinct
   from the inventory digest, on both authorized preview creation and retrieval.
   Freeze the name, reviewed Configuration, execution mode, model, Source bindings,
@@ -163,23 +174,25 @@ Attach is not part of this plan.
   Configuration and Agent, then passes the restore reference with first revision
   preparation. No other deployment can start this Agent until restore completes.
 - Extend [Sandbox provisioning](../../packages/contracts/src/drivers/sandbox/index.ts)
-  separately from the four-file Secret. Require a positive capability check
-  before upload. In [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts),
-  bind the approved stream to the exact setup and Sandbox. Extend the
-  [OpenShell initializer](../../apps/controller/src/drivers/sandbox/openshell/driver.ts)
-  to receive approved documents and instructions directly from protected
-  staging. Require an authenticated, instance-bound channel before upload.
-  [OpenShell exec](../../apps/controller/src/backends/openshell/proto/gateway.proto)
-  selects by name. Do not use it for import without [instance binding](https://github.com/ai-openshell/openshell/issues/5872). Recheck paths, sizes and digests under the workspace
-  lock. Write to a fresh workspace, verify contents, then persist a receipt.
-  A replacement Sandbox or missing marker must not trigger a blind replay.
-- Add a pre-enrollment workspace phase before Compute calls `prepareHarnessNode`.
-  Today `prepareWorkspaceNode` needs a ready Gateway to issue node setup.
-  Calling normal Harness provisioning first would wait for that Gateway.
-  Reserve a specific Sandbox and its workspace without node setup, model
-  credentials or a running Harness. Permit only the private initializer. Keep
-  the reservation and workspace receipt through retries. On refusal or expiry,
-  reconcile owned reservations without touching a replacement instance.
+  separately from the bootstrap Secret. Before upload, qualify the selected
+  Backend with a disposable initializer, not an Agent. Reject missing support.
+  [Name-based exec](https://github.com/ai-openshell/openshell/issues/5872) cannot bind a transfer.
+- Before `prepareHarnessNode`, reserve a fresh Sandbox running only the private
+  [initializer](../../apps/controller/src/drivers/sandbox/openshell/driver.ts).
+  No model credentials, node setup or Harness yet. Test OpenShell's
+  [direct SSH relay](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/proto/openshell.proto#L2220-L2236)
+  over authenticated gRPC. Require the advertised capability, immutable Sandbox
+  ID and Gateway-published host fingerprint. Never fall back to name-only
+  routing or a session token. Use only the initializer's loopback port.
+- The host key survives restarts. At reservation, pin a fresh public key from
+  the initializer over that verified channel. Keep its private key in process
+  memory only. Pin the worker's public identity at creation. Require mutual
+  TLS with both pins on each connection before sending approved bytes or
+  activating. Stop on a changed process or key. Bind setup, Agent, Namespace, Sandbox, process,
+  storage and manifest to the receipt. Under the workspace lock, check paths,
+  sizes and digests, write once and verify file bytes. Test replacement under
+  the same name and restart under the same ID. Recover lost replies from the
+  receipt. Never replay files or delete a replacement.
 - Restore the converted state to the fresh Gateway claim. Hold both execution
   and Gateway Deployment creation until Compute verifies both storage receipts.
   Never send the backup or the Gateway claim to the Sandbox. For AC-5 check
@@ -258,6 +271,7 @@ It reports digests and destinations without approving files. No migration proof 
 
 ## Changelog
 
+- 2026-12-27: Propose storage and initializer qualification against `587f5413d157`.
 - 2026-12-27: Record pending recovery work at `b4bdfc4e142d`.
 - 2026-12-27: Propose cleanup-only recovery after inspecting `169d6af58a90`.
 - 2026-12-27 10:25 UTC: Separate package measurement from archive preview before changing Compute.
