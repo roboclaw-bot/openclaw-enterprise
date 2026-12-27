@@ -1,0 +1,123 @@
+name: Gateway backup prerequisite check
+
+on:
+  push:
+    branches: [validation/gateway-import-check]
+
+permissions: {}
+
+jobs:
+  verify:
+    if: github.repository == 'roboclaw-bot/openclaw-enterprise' && github.actor == 'roboclaw-bot'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # Publication receipt: openclaw/openclaw-enterprise run 50947169532, attempt 1.
+      RELEASE_SHA: 433db8334ceb6f1c23b4d0ababe67899fcb76112
+      OCC_DEVELOPMENT_CONTROLLER_IMAGE: ghcr.io/openclaw/openclaw-enterprise-controller@sha256:c1128b5b703869352842d7204c80ce3363079706a512b6af5051a4a7459a907d
+      OCC_KUBERNETES_RUNTIME_IMAGE: ghcr.io/openclaw/openclaw-enterprise-runtime@sha256:cc86cb57551c4ab3a0c9ac18967950f716af84a6700a5f6a867f53c4b5d163b2
+      OCC_DEVELOPMENT_CONTROL_PLANE: kubernetes
+      OCC_DEVELOPMENT_COMPUTE_DRIVER: kubernetes
+      OCC_DEVELOPMENT_CONTAINER_ENGINE: docker
+      OCC_DEVELOPMENT_SANDBOX_DRIVER: openshell
+      CANDIDATE_SHA: 61ae63c4f1443efb359bef756e5f5d55baef43ee
+      BEFORE_SHA: 2d705977258a58e11b8347e8bdc7e875e94e936a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 2
+          persist-credentials: false
+          path: candidate
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: openclaw/openclaw-enterprise
+          ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
+          path: release
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.22.1"
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: candidate/go.mod
+          cache: false
+      - name: Prepare verified CLI inputs
+        run: |
+          set -euo pipefail
+          test "$(git -C release rev-parse HEAD)" = "$RELEASE_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git -C candidate rev-parse HEAD^)" = "$BEFORE_SHA"
+          git -C candidate worktree add --detach "$RUNNER_TEMP/before" "$BEFORE_SHA"
+          (cd release && go build -trimpath -o bin/occ ./cmd/occ && bash scripts/ci/setup-tools.sh k3d)
+          (cd "$RUNNER_TEMP/before" && go build -trimpath -o "$RUNNER_TEMP/parent-occ" ./cmd/occ)
+          (cd candidate && go build -trimpath -o "$RUNNER_TEMP/check-occ" ./cmd/occ)
+          echo "OCC_DEVELOPMENT_STATE_DIRECTORY=$RUNNER_TEMP/disposable-state" >> "$GITHUB_ENV"
+          df -h .
+      - name: Verify published controller and runtime
+        run: |
+          set -euo pipefail
+          for image in "$OCC_DEVELOPMENT_CONTROLLER_IMAGE" "$OCC_KUBERNETES_RUNTIME_IMAGE"; do
+            docker pull --quiet "$image"
+            test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$RELEASE_SHA"
+          done
+          test "$(docker image inspect -f '{{index .Config.Labels "org.openclaw.image.revision"}}' "$OCC_KUBERNETES_RUNTIME_IMAGE")" = "$(jq -r .commit release/deploy/runtime/openclaw-source.json)"
+          df -h .
+      - name: Start disposable loopback k3d
+        working-directory: release
+        run: |
+          set -euo pipefail
+          umask 077
+          echo 'occ dev up'
+          if ! ./bin/occ dev up >"$RUNNER_TEMP/up.log" 2>&1; then
+            grep -E 'primary_stage=|^Creating |^Installing |^Preparing |^Importing |^Waiting ' "$RUNNER_TEMP/up.log" | cut -c1-130 | tail -12 || true
+            exit 1
+          fi
+          grep -E '^(OpenClaw Enterprise development stack is ready|Deployment:|Sandbox Driver:)' "$RUNNER_TEMP/up.log"
+          ./bin/occ dev check
+      - name: Verify a real backup before and after the CLI change
+        run: |
+          set -euo pipefail
+          umask 077
+          # Extract the published CLI without starting another container or a shared Gateway.
+          runtime=$(docker create --network none "$OCC_KUBERNETES_RUNTIME_IMAGE" node --version)
+          trap 'docker rm -v "$runtime" >/dev/null' EXIT
+          docker cp "$runtime:/app/node_modules/openclaw" "$RUNNER_TEMP/openclaw-package"
+          mkdir "$RUNNER_TEMP/client" "$RUNNER_TEMP/home"
+          ln -s "$RUNNER_TEMP/openclaw-package/openclaw.mjs" "$RUNNER_TEMP/client/openclaw"
+          export PATH="$RUNNER_TEMP/client:$PATH" HOME="$RUNNER_TEMP/home" OPENCLAW_HOME="$RUNNER_TEMP/home"
+          cd "$RUNNER_TEMP/home"
+          archive="$RUNNER_TEMP/private.tar.gz"
+          openclaw setup --baseline >"$RUNNER_TEMP/setup.log" 2>&1
+          echo 'openclaw backup create --verify'
+          openclaw backup create --verify --output "$archive" >"$RUNNER_TEMP/backup.log" 2>&1
+          openclaw backup verify "$archive" --json | jq -e '{ok,runtimeVersion,sqliteInventoryVerified,symlinkCount}'
+          export OCC_URL=http://127.0.0.1:3000
+          export OCC_SERVICE_KEY_FILE="$OCC_DEVELOPMENT_STATE_DIRECTORY/initial-admin-service-key.json"
+          ns=$(check-occ namespace list -o json | jq -er 'map(select(.name=="default" and .status=="ready")) | select(length==1) | .[0].id')
+          export OCC_NAMESPACE="$ns"
+          inventory() { for kind in agent credential-source; do check-occ "$kind" list -o json | jq -c 'map(.id)|sort'; done; }
+          before=$(inventory)
+          args=(agent import --check --archive "$archive" -o json)
+          if parent-occ "${args[@]}" >"$RUNNER_TEMP/parent.log" 2>&1; then exit 1; fi
+          grep -Eq 'unknown (command|flag)|unrecognized command' "$RUNNER_TEMP/parent.log"
+          echo "Parent $BEFORE_SHA refused the missing command"
+          echo "Candidate $CANDIDATE_SHA: occ agent import --check --archive FILE -o json"
+          check-occ "${args[@]}" >"$RUNNER_TEMP/report.json"
+          jq -e 'select(.archiveVerified and .dedicatedOpenClaw and .versionMatch=="unchecked" and .imported==false) | del(.namespaceId)' "$RUNNER_TEMP/report.json"
+          head -c 32 "$archive" >"$RUNNER_TEMP/broken.tar.gz"
+          if check-occ agent import --check --archive "$RUNNER_TEMP/broken.tar.gz" >"$RUNNER_TEMP/invalid.log" 2>&1; then exit 1; fi
+          grep -q 'OpenClaw could not verify the backup' "$RUNNER_TEMP/invalid.log"
+          if grep -q 'broken.tar.gz' "$RUNNER_TEMP/invalid.log"; then exit 1; fi
+          test "$(inventory)" = "$before"
+          echo 'Corrupt archive rejected; Agent and Source inventories unchanged.'
+      - name: Stop this stack
+        if: always() && env.OCC_DEVELOPMENT_STATE_DIRECTORY != ''
+        working-directory: release
+        run: |
+          set -euo pipefail
+          if test -f "$OCC_DEVELOPMENT_STATE_DIRECTORY/state.json"; then
+            ./bin/occ dev down >"$RUNNER_TEMP/down.log" 2>&1
+            echo 'occ dev down completed'
+          fi
