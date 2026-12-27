@@ -1,4 +1,4 @@
-name: Pre-first-start indexed Gateway history qualification
+name: Queued IAM outage and genuine denial on in-cluster PostgreSQL 18.6
 
 on:
   push:
@@ -22,12 +22,12 @@ jobs:
       OCC_DEVELOPMENT_SANDBOX_DRIVER: openshell
     steps:
       - name: Start job budget
-        run: echo "HISTORY_START=$(date +%s)" >> "$GITHUB_ENV"
+        run: echo "CATALOG_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 1
+          fetch-depth: 32
           path: validation
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -43,16 +43,18 @@ jobs:
         with:
           go-version-file: release/go.mod
           cache: false
-      - name: Prepare the pinned release CLI and k3d tools
+      - name: Prepare the release CLI and stack tools
+        id: release_inputs
         run: |
           set -euo pipefail
-          test "$(git -C validation rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C validation rev-parse HEAD:scripts/qualification/gateway-history)" = ca18f741de14c6c4d1465dca167f4973aa7e2d5d
-          git -C validation diff --quiet HEAD -- scripts/qualification/gateway-history
           test "$(git -C release rev-parse HEAD)" = "$RELEASE_SHA"
           (cd release && go build -trimpath -o bin/occ ./cmd/occ && bash scripts/ci/setup-tools.sh k3d) >/dev/null 2>&1
           echo "OCC_DEVELOPMENT_STATE_DIRECTORY=$RUNNER_TEMP/disposable-state" >> "$GITHUB_ENV"
+      - name: Pin baseline, candidate and test overlays; install frozen dependencies
+        timeout-minutes: 5
+        run: bash validation/scripts/qualification/gateway-iam-audit/run prepare
       - name: Verify published controller and runtime
+        id: images
         run: |
           set -euo pipefail
           for image in "$OCC_DEVELOPMENT_CONTROLLER_IMAGE" "$OCC_KUBERNETES_RUNTIME_IMAGE"; do
@@ -62,49 +64,30 @@ jobs:
           core=8ed97a8df5fed1fa52fe6684302fe71728d0d2fe
           test "$(jq -r .commit release/deploy/runtime/openclaw-source.json)" = "$core"
           test "$(docker image inspect -f '{{index .Config.Labels "org.openclaw.image.revision"}}' "$OCC_KUBERNETES_RUNTIME_IMAGE")" = "$core"
-          echo "OCI source labels verified for $RELEASE_SHA; runtime core $core"
-          df -h .
-      - name: Start disposable loopback k3d
-        id: cluster
-        timeout-minutes: 10
+          echo "Catalog: release image provenance verified"
+      - name: Start the published loopback OpenShell stack
         working-directory: release
+        timeout-minutes: 10
         run: |
           set -euo pipefail
           umask 077
-          # Load stock k3d networking modules; leave sysctls and security profiles unchanged.
           sudo modprobe --all iptable_nat iptable_filter iptable_mangle br_netfilter
-          if ! ./bin/occ dev up >/dev/null 2>&1; then echo 'occ dev up failed'; exit 1; fi
-          if ! ./bin/occ dev check >/dev/null 2>&1; then echo 'occ dev check failed'; exit 1; fi
-          echo 'occ dev check passed'
-      - name: Verify offline conversion, first start and second start
-        if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
-        working-directory: validation
+          if ! ./bin/occ dev up >/dev/null 2>&1; then echo "Catalog: release dev up failed"; exit 1; fi
+          if ! ./bin/occ dev check >/dev/null 2>&1; then echo "Catalog: release dev check failed"; exit 1; fi
+          echo "Catalog: release occ dev check passed"
+      - name: Compare the two queued IAM outcomes and CLI terminal remedies
         run: |
           set -euo pipefail
-          umask 077
-          budget=$((HISTORY_START + 1530 - $(date +%s)))
-          (( budget > 0 )) || { echo 'History proof budget exhausted'; exit 1; }
-          out=$(mktemp "$RUNNER_TEMP/history-phases.XXXXXXXX")
-          trap 'rm -f -- "$out"' EXIT
-          rc=0
-          timeout --kill-after=8s "${budget}s" ./scripts/qualification/gateway-history/run >"$out" 2>&1 || rc=$?
-          # The pinned launcher itself filters pod logs to fixed stages and reasons.
-          grep -Ex 'gateway-history: (source|archive|projection|batch-linearized|destination|offline-verified|first-start-verified|second-start-verified|branch-preserved|verified|(failed-at|unqualified|not-tested)=[a-z0-9-]{1,64})|Gateway history probe: (disposable runner or image check failed|check failed|cleanup failed)\.' "$out" || true
-          echo "History fixture exit=$rc"
-          (( rc == 0 )) || exit "$rc"
-          python3 - "$out" <<'PY'
-          from pathlib import Path
-          import sys
-          phases = ["gateway-history: " + p for p in ("batch-linearized", "offline-verified", "first-start-verified", "second-start-verified", "branch-preserved", "verified")]
-          lines = Path(sys.argv[1]).read_text().splitlines()
-          assert [s for s in lines if s in phases] == phases
-          assert not any(s.startswith(("gateway-history: failed-at=", "gateway-history: unqualified=")) for s in lines)
-          print("History phase order verified")
-          PY
-      - name: Stop this stack
-        id: teardown
-        timeout-minutes: 3
+          budget=$((CATALOG_START + 1445 - $(date +%s)))
+          (( budget > 0 )) || { echo "Catalog: qualification budget exhausted"; exit 1; }
+          timeout --kill-after=5s "${budget}s" bash validation/scripts/qualification/gateway-iam-audit/run prove
+      - name: Remove and verify the owned Pod and namespace
+        if: always()
+        timeout-minutes: 2
+        run: bash validation/scripts/qualification/gateway-iam-audit/run cleanup
+      - name: Stop the stock OpenShell stack
         if: always() && env.OCC_DEVELOPMENT_STATE_DIRECTORY != ''
+        timeout-minutes: 3
         working-directory: release
         run: |
           set -euo pipefail
@@ -115,7 +98,7 @@ jobs:
             containers=$(docker ps -aq --filter "label=k3d.cluster=$cluster")
             networks=$(docker network ls -q --filter "name=^k3d-$cluster$")
             test -z "$containers$networks" && test ! -e "$state"
-            echo 'occ dev down completed'
+            echo "Catalog: occ dev down completed"
           else
-            echo 'No recorded release stack'
+            echo "Catalog: no recorded release stack"
           fi
