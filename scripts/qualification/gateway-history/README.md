@@ -46,8 +46,11 @@ relies on disposal of its VM.
   The standalone loopback Gateway creates two sessions.
   The probe injects two and three distinct assistant text messages with no
   model call. A workspace document, non-default setting and random Gateway
-  authentication token identify this fixture. The probe verifies that the
-  source can list its own paired device and a disabled schedule. After shutdown, the stock CLI
+  authentication token identify this fixture. A loopback CLI call with a shared
+  token does not present a device identity. The probe connects the stock SDK
+  client with read access in each fresh profile. It checks that the Gateway lists
+  the profile's primary device and that the SQLite binding survives shutdown.
+  The source must also list its disabled schedule. After shutdown, the stock CLI
   creates a verified backup. The probe deletes the source before staging.
 - **Projection:** The stock verifier and staging restore use a separate home.
   The probe checks the SQLite inventory and reads archived configuration as

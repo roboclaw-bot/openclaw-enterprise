@@ -179,6 +179,18 @@ function pairedDevices(who) {
     .sort();
 }
 
+function establishPair(who, role) {
+  failedAt = role + "-device-connect";
+  node(who, [helper, "pair", who.state]);
+  const identity = localIdentity(who);
+  const paired = pairedDevices(who);
+  failedAt = role + "-device-membership";
+  if (!paired.includes(identity)) {
+    throw new Unqualified("authority");
+  }
+  return identity;
+}
+
 function disabledJobs(who, name) {
   failedAt = "cron-list";
   const result = rpc(who, "cron.list", { includeDisabled: true, query: name });
@@ -293,7 +305,7 @@ async function scenario() {
   fs.writeFileSync(path.join(source.state, "workspace/marker.txt"), marker, { flag: "wx" });
   const jobName = `qualification-${randomUUID()}`;
   failedAt = "source-gateway-health";
-  const expected = await gateway(source, () => {
+  const sourceResult = await gateway(source, () => {
     const sessions = [];
     for (const [i, count] of [2, 3].entries()) {
       failedAt = "source-session-create";
@@ -336,21 +348,20 @@ async function scenario() {
       wakeMode: "next-heartbeat",
       payload: { kind: "systemEvent", text: jobName },
     });
-    if (
-      disabledJobs(source, jobName).length !== 1 ||
-      !pairedDevices(source).includes(localIdentity(source))
-    ) {
+    if (disabledJobs(source, jobName).length !== 1) {
       throw new Unqualified("authority");
     }
+    const identity = establishPair(source, "source");
     failedAt = "source-shutdown";
-    return sessions;
+    return { sessions, identity };
   });
+  const { sessions: expected, identity: originalIdentity } = sourceResult;
   failedAt = "source-counts";
   assert.equal(new Set(expected.map((s) => s.id)).size, 2);
   assert.equal(new Set(expected.flatMap((s) => s.messages.map((m) => m.id))).size, 5);
   failedAt = "source-expectations";
   save(path.join(base, "expectations.json"), expected);
-  const originalIdentity = localIdentity(source);
+  assert.equal(localIdentity(source), originalIdentity);
 
   phase("archive");
   const archive = path.join(base, "capture.tar.gz");
@@ -418,8 +429,8 @@ async function scenario() {
   setupGateway(destination, "destination");
   // Start once to establish the stock state/client pair at its final location.
   failedAt = "destination-health";
-  await gateway(destination, () => {});
-  const freshIdentity = localIdentity(destination);
+  const freshIdentity = await gateway(destination, () => establishPair(destination, "destination"));
+  assert.equal(localIdentity(destination), freshIdentity);
   assert.notEqual(freshIdentity, originalIdentity);
   failedAt = "sdk-write";
   node(destination, [helper, "write", destination.state]);

@@ -4,18 +4,56 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
+// A loopback CLI call with shared authentication deliberately omits the
+// device identity. Exercise an actual SDK connection in each fresh profile.
+async function pairLocalClient(profile) {
+  const port = profile === "/proof/source" ? 18791 : 18793;
+  const { gateway } = JSON.parse(fs.readFileSync(process.env.OPENCLAW_CONFIG_PATH, "utf8"));
+  assert.equal(gateway.bind, "loopback");
+  assert.equal(gateway.port, port);
+  assert.equal(gateway.auth.mode, "token");
+  assert.match(gateway.auth.token, /^[a-f0-9]{64}$/);
+  const { GatewayClient } = await import("openclaw/plugin-sdk/gateway-runtime");
+  const hello = Promise.withResolvers();
+  const client = new GatewayClient({
+    url: "ws://127.0.0.1:" + port,
+    token: gateway.auth.token,
+    clientName: "test",
+    mode: "test",
+    role: "operator",
+    scopes: ["operator.read"],
+    onHelloOk: () => hello.resolve(),
+    onConnectError: () => hello.reject(new Error("connect")),
+    onClose: () => hello.reject(new Error("closed")),
+  });
+  const timeout = setTimeout(() => hello.reject(new Error("timeout")), 30000);
+  try {
+    client.start();
+    await hello.promise;
+    assert.equal(client.getConnectionMetadata().hasDeviceIdentity, true);
+  } finally {
+    clearTimeout(timeout);
+    await client.stopAndWait();
+  }
+}
+
 // Exit codes let the outer fixture report a fixed reason without forwarding
 // SDK diagnostics, paths, message text or row values.
 let failure = 20;
 async function work() {
   const [action, root] = process.argv.slice(2);
   const writing = action === "write";
-  assert.ok(["stage", "write", "readback"].includes(action));
+  assert.ok(["pair", "stage", "write", "readback"].includes(action));
   assert.equal(fs.realpathSync(root), root);
-  assert.ok(
-    action === "stage" ? root.startsWith("/proof/stage/") : root === "/proof/destination/state",
-  );
-  const profile = action === "stage" ? "/proof/reader" : "/proof/destination";
+  let profile = "/proof/destination";
+  if (action === "stage") {
+    assert.ok(root.startsWith("/proof/stage/"));
+    profile = "/proof/reader";
+  } else if (action === "pair" && root === "/proof/source/state") {
+    profile = "/proof/source";
+  } else {
+    assert.equal(root, "/proof/destination/state");
+  }
   assert.equal(process.env.OPENCLAW_STATE_DIR, profile + "/state");
   assert.equal(process.env.OPENCLAW_CONFIG_PATH, profile + "/state/openclaw.json");
   assert.equal(process.env.HOME, profile + "/home");
@@ -26,6 +64,10 @@ async function work() {
     /^gateway-history-[a-z0-9]{5}$/,
   );
   assert.equal(fs.existsSync("/var/run/secrets/kubernetes.io/serviceaccount/token"), false);
+  if (action === "pair") {
+    await pairLocalClient(profile);
+    return;
+  }
   const { captureRuntimeConfigAsyncReader } =
     await import("openclaw/plugin-sdk/runtime-config-snapshot");
   await captureRuntimeConfigAsyncReader()();
