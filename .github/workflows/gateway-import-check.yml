@@ -20,13 +20,14 @@ jobs:
       OCC_DEVELOPMENT_COMPUTE_DRIVER: kubernetes
       OCC_DEVELOPMENT_CONTAINER_ENGINE: docker
       OCC_DEVELOPMENT_SANDBOX_DRIVER: openshell
-      CANDIDATE_SHA: 61ae63c4f1443efb359bef756e5f5d55baef43ee
+      CANDIDATE_SHA: d5b7e0dfaa1ed380d25ced475fb48e9de6e8ad84
+      FEATURE_SHA: 61ae63c4f1443efb359bef756e5f5d55baef43ee
       BEFORE_SHA: 2d705977258a58e11b8347e8bdc7e875e94e936a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ env.CANDIDATE_SHA }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
           path: candidate
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -44,17 +45,36 @@ jobs:
           go-version-file: candidate/go.mod
           cache: false
       - name: Prepare verified CLI inputs
+        id: prepare
         run: |
           set -euo pipefail
           test "$(git -C release rev-parse HEAD)" = "$RELEASE_SHA"
           test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
-          test "$(git -C candidate rev-parse HEAD^)" = "$BEFORE_SHA"
+          test "$(git -C candidate rev-parse HEAD^1)" = "$FEATURE_SHA"
+          test "$(git -C candidate rev-parse HEAD^1^1)" = "$BEFORE_SHA"
+          git -C candidate diff --quiet "$FEATURE_SHA" HEAD -- . ':!specs/plans/20261227-gateway-import.md' ':!specs/rfcs/20261227-gateway-import.md'
           git -C candidate worktree add --detach "$RUNNER_TEMP/before" "$BEFORE_SHA"
           (cd release && go build -trimpath -o bin/occ ./cmd/occ && bash scripts/ci/setup-tools.sh k3d)
           (cd "$RUNNER_TEMP/before" && go build -trimpath -o "$RUNNER_TEMP/parent-occ" ./cmd/occ)
           (cd candidate && go build -trimpath -o "$RUNNER_TEMP/check-occ" ./cmd/occ)
           echo "OCC_DEVELOPMENT_STATE_DIRECTORY=$RUNNER_TEMP/disposable-state" >> "$GITHUB_ENV"
           df -h .
+      - name: Run unchanged focused CLI compatibility tests
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          umask 077
+          kubectl version --client -o json | jq -er .clientVersion.gitVersion
+          suite='TestDevCommandStandaloneCLI|TestDevelopmentRepository|TestInstallationUpgradeCLIIntegratesProfileAndCanonicalOwner'
+          unset OCC_DEVELOPMENT_STATE_DIRECTORY OCC_DEVELOPMENT_COMPUTE_DRIVER OCC_DEVELOPMENT_CONTROL_PLANE OCC_DEVELOPMENT_SANDBOX_DRIVER
+          result=0
+          TMPDIR="$RUNNER_TEMP" go test -json -count=1 -run "^($suite)$" ./internal/occcli >"$RUNNER_TEMP/go.jsonl" || result=$?
+          jq -r 'select(.Test != null and (.Action=="pass" or .Action=="skip" or .Action=="fail")) | [.Action,.Test] | @tsv' "$RUNNER_TEMP/go.jsonl"
+          test "$result" = 0
+          jq -es --arg suite "$suite" '
+            (map(select(.Action=="skip" or .Action=="fail")) | length)==0 and
+            (map(select(.Action=="pass" and .Test!=null and (.Test|contains("/")|not)) | .Test) | sort)==($suite|split("|")|sort)
+          ' "$RUNNER_TEMP/go.jsonl"
       - name: Verify published controller and runtime
         run: |
           set -euo pipefail
@@ -62,7 +82,10 @@ jobs:
             docker pull --quiet "$image"
             test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$RELEASE_SHA"
           done
-          test "$(docker image inspect -f '{{index .Config.Labels "org.openclaw.image.revision"}}' "$OCC_KUBERNETES_RUNTIME_IMAGE")" = "$(jq -r .commit release/deploy/runtime/openclaw-source.json)"
+          core=8ed97a8df5fed1fa52fe6684302fe71728d0d2fe
+          test "$(jq -r .commit release/deploy/runtime/openclaw-source.json)" = "$core"
+          test "$(docker image inspect -f '{{index .Config.Labels "org.openclaw.image.revision"}}' "$OCC_KUBERNETES_RUNTIME_IMAGE")" = "$core"
+          echo "OCI source labels verified for $RELEASE_SHA; runtime core $core"
           df -h .
       - name: Start disposable loopback k3d
         working-directory: release
@@ -94,7 +117,8 @@ jobs:
             exit 1
           fi
           grep -E '^(OpenClaw Enterprise development stack is ready|Deployment:|Sandbox Driver:)' "$RUNNER_TEMP/up.log"
-          ./bin/occ dev check
+          ./bin/occ dev check >"$RUNNER_TEMP/check.log" 2>&1
+          echo 'occ dev check passed'
       - name: Verify a real backup before and after the CLI change
         run: |
           set -euo pipefail
@@ -112,25 +136,37 @@ jobs:
           openclaw setup --baseline >"$RUNNER_TEMP/setup.log" 2>&1
           echo 'openclaw backup create --verify'
           openclaw backup create --verify --output "$archive" >"$RUNNER_TEMP/backup.log" 2>&1
-          openclaw backup verify "$archive" --json | jq -e '{ok,runtimeVersion,sqliteInventoryVerified,symlinkCount}'
+          openclaw backup verify "$archive" --json >"$RUNNER_TEMP/verified.json"
+          jq -e 'select(.ok==true and .sqliteInventoryVerified==true and .symlinkCount==0) | {ok,runtimeVersion,sqliteInventoryVerified,symlinkCount}' "$RUNNER_TEMP/verified.json"
           export OCC_URL=http://127.0.0.1:3000
           export OCC_SERVICE_KEY_FILE="$OCC_DEVELOPMENT_STATE_DIRECTORY/initial-admin-service-key.json"
           ns=$("$RUNNER_TEMP/check-occ" namespace list -o json | jq -er 'map(select(.name=="default" and .status=="ready")) | select(length==1) | .[0].id')
           export OCC_NAMESPACE="$ns"
-          inventory() { for kind in agent credential-source; do "$RUNNER_TEMP/check-occ" "$kind" list -o json | jq -c 'map(.id)|sort'; done; }
+          inventory() {
+            for kind in agent credential-source; do
+              "$RUNNER_TEMP/check-occ" "$kind" list -o json | jq -ce 'select(type=="array" and all(.[]; (.id|type)=="string")) | map(.id)|sort' || return 1
+            done
+          }
           before=$(inventory)
           args=(agent import --check --archive "$archive" -o json)
           if "$RUNNER_TEMP/parent-occ" "${args[@]}" >"$RUNNER_TEMP/parent.log" 2>&1; then exit 1; fi
-          grep -Eq 'unknown (command|flag)|unrecognized command' "$RUNNER_TEMP/parent.log"
+          grep -Eq 'unknown command "import"|unknown flag: --check' "$RUNNER_TEMP/parent.log"
+          if "$RUNNER_TEMP/parent-occ" agent import >"$RUNNER_TEMP/missing.log" 2>&1; then exit 1; fi
+          grep -F 'unknown command "import" for "occ agent"' "$RUNNER_TEMP/missing.log"
           echo "Parent $BEFORE_SHA refused the missing command"
           echo "Candidate $CANDIDATE_SHA: occ agent import --check --archive FILE -o json"
           "$RUNNER_TEMP/check-occ" "${args[@]}" >"$RUNNER_TEMP/report.json"
-          jq -e 'select(.archiveVerified and .dedicatedOpenClaw and .versionMatch=="unchecked" and .imported==false) | del(.namespaceId)' "$RUNNER_TEMP/report.json"
+          jq -e --arg ns "$ns" --slurpfile verified "$RUNNER_TEMP/verified.json" '
+            select(.namespaceId==$ns and .archiveVerified==true and .dedicatedOpenClaw==true and
+            .versionMatch=="unchecked" and .imported==false and .backupRuntimeVersion==$verified[0].runtimeVersion) |
+            {archiveVerified,dedicatedOpenClaw,backupRuntimeVersion,versionMatch,imported}
+          ' "$RUNNER_TEMP/report.json"
           head -c 32 "$archive" >"$RUNNER_TEMP/broken.tar.gz"
           if "$RUNNER_TEMP/check-occ" agent import --check --archive "$RUNNER_TEMP/broken.tar.gz" >"$RUNNER_TEMP/invalid.log" 2>&1; then exit 1; fi
           grep -q 'OpenClaw could not verify the backup' "$RUNNER_TEMP/invalid.log"
           if grep -q 'broken.tar.gz' "$RUNNER_TEMP/invalid.log"; then exit 1; fi
-          test "$(inventory)" = "$before"
+          after=$(inventory)
+          test "$after" = "$before"
           echo 'Corrupt archive rejected; Agent and Source inventories unchanged.'
       - name: Stop this stack
         if: always() && env.OCC_DEVELOPMENT_STATE_DIRECTORY != ''
@@ -141,3 +177,29 @@ jobs:
             ./bin/occ dev down >"$RUNNER_TEMP/down.log" 2>&1
             echo 'occ dev down completed'
           fi
+      - name: Verify refusal on a separate Kubernetes Installation without a Sandbox
+        working-directory: release
+        env:
+          OCC_DEVELOPMENT_SANDBOX_DRIVER: none
+          OCC_DEVELOPMENT_KUBERNETES_CLUSTER: occ-prereq-native
+        run: |
+          set -euo pipefail
+          umask 077
+          export OCC_DEVELOPMENT_STATE_DIRECTORY="$RUNNER_TEMP/native-state"
+          cleanup() {
+            if test -f "$OCC_DEVELOPMENT_STATE_DIRECTORY/state.json"; then
+              ./bin/occ dev down >"$RUNNER_TEMP/native-down.log" 2>&1 || return 1
+              echo 'Native occ dev down completed'
+            fi
+          }
+          trap 'status=$?; cleanup || exit 1; exit "$status"' EXIT
+          ./bin/occ dev up >"$RUNNER_TEMP/native-up.log" 2>&1
+          grep -Fx 'Sandbox Driver: none' "$RUNNER_TEMP/native-up.log"
+          export OCC_URL=http://127.0.0.1:3000
+          export OCC_SERVICE_KEY_FILE="$OCC_DEVELOPMENT_STATE_DIRECTORY/initial-admin-service-key.json"
+          ns=$("$RUNNER_TEMP/check-occ" namespace list -o json | jq -er 'map(select(.name=="default" and .status=="ready"))|select(length==1)|.[0].id')
+          export OCC_NAMESPACE="$ns"
+          if "$RUNNER_TEMP/check-occ" agent import --check --archive "$RUNNER_TEMP/private.tar.gz" >"$RUNNER_TEMP/native.out" 2>"$RUNNER_TEMP/native.err"; then exit 1; fi
+          test ! -s "$RUNNER_TEMP/native.out"
+          grep -Fq 'does not advertise Dedicated OpenClaw provisioning' "$RUNNER_TEMP/native.err"
+          echo 'Native Installation refused: does not advertise Dedicated OpenClaw provisioning.'
