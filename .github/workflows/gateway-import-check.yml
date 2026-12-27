@@ -1,4 +1,4 @@
-name: Gateway CLI refusal and OpenShell selector qualification
+name: Gateway Source receipts and local workspace review
 
 on:
   push:
@@ -20,14 +20,15 @@ jobs:
       OCC_DEVELOPMENT_COMPUTE_DRIVER: kubernetes
       OCC_DEVELOPMENT_CONTAINER_ENGINE: docker
       OCC_DEVELOPMENT_SANDBOX_DRIVER: openshell
-      BEFORE: 6bb297a634908d807b8c26f6f6d2a091e439bc3b
-      AFTER: 394dd88e96f30a3d645bde9af2537573c2787d8b
+      REFERENCE: 97eebdfd5b8f121981c483c51641e6cbbac792cc
+      SOURCE: 49fb57e4547720bc2710992d1af9ddb96c254e47
+      WORKSPACE: 329c433c5265a2ace583c5cc48f35c4198cc9c0d
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 6
           path: validation
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -90,183 +91,147 @@ jobs:
           grep -E '^(OpenClaw Enterprise development stack is ready|Deployment:|Sandbox Driver:)' "$RUNNER_TEMP/up.log"
           ./bin/occ dev check >"$RUNNER_TEMP/check.log" 2>&1
           echo 'occ dev check passed'
-      - name: Verify detached #9063 trees and overlay only the two candidate tests
+      - name: Verify clean detached revisions and build the three CLIs
         id: inputs
-        if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           umask 077
-          test "$(git -C validation rev-parse HEAD^2)" = "$AFTER"
-          test "$(git -C validation rev-parse "$AFTER^")" = "$BEFORE"
-          g=internal/occcli/agent_import_test.go
-          j=tests/integration/ci-runner-openshell-input-cases.ts
-          for tag in before after; do
-            if [[ $tag == before ]]; then rev=$BEFORE; tree=97b78e8aea522b9abf879edfdd8ce92827ea9b3f; else rev=$AFTER; tree=60cef5fa890c2e7f1ba056a17a05fadeae1f39c5; fi
+          test "$(git -C validation rev-parse HEAD^2)" = "$WORKSPACE"
+          test "$(git -C validation rev-parse "$WORKSPACE^")" = "$SOURCE"
+          test "$(git -C validation rev-parse "$SOURCE^")" = "$REFERENCE"
+          for tag in reference source workspace; do
+            case "$tag" in
+              reference) rev=$REFERENCE; tree=a631ffc8abb0e2c721620bce279723ad498debfc ;;
+              source) rev=$SOURCE; tree=7b348c1466dc7285ff12deb81113a50168a0f444 ;;
+              workspace) rev=$WORKSPACE; tree=5ac8f4ef0b76da5ad1fd3bd4a89a54bb62f63423 ;;
+            esac
             dir="$RUNNER_TEMP/tree-$tag"
             git -C validation worktree add --quiet --detach "$dir" "$rev"
             test "$(git -C "$dir" rev-parse HEAD)" = "$rev"
             test "$(git -C "$dir" rev-parse 'HEAD^{tree}')" = "$tree"
-            test "$(git -C "$dir" rev-parse HEAD:pnpm-lock.yaml)" = baa8b43f4e8c44d18b6cd7cc515744c9198e0933
             test -z "$(git -C "$dir" status --porcelain)"
-            echo "Detached $tag $rev tree=$tree"
+            (cd "$dir" && go build -trimpath -o "$RUNNER_TEMP/$tag-occ" ./cmd/occ)
+            echo "Built $tag $rev tree=$tree"
           done
-          after="$RUNNER_TEMP/tree-after"; before="$RUNNER_TEMP/tree-before"
-          for f in "$g" "$j"; do cp -- "$after/$f" "$before/$f"; cmp -s -- "$after/$f" "$before/$f"; done
-          test "$(git -C "$before" hash-object "$g")" = a752dc272e07ec2ac4a8cb5c03c2c57ad8590721
-          test "$(git -C "$before" hash-object "$j")" = 23658b00abaa71be22a58a9e70492bdea48b07d8
-          test "$(git -C "$before" diff --name-only)" = "$j"
-          test "$(git -C "$before" ls-files --others --exclude-standard)" = "$g"
-          echo 'Baseline overlay verified: two exact candidate test blobs only'
-      - name: Go CLI refusal fixtures — before
-        if: ${{ !cancelled() && steps.cluster.outcome == 'success' && steps.inputs.outcome == 'success' }}
+          g=internal/occcli/agent_import_source_test.go
+          ref="$RUNNER_TEMP/tree-reference"; src="$RUNNER_TEMP/tree-source"
+          test "$(git -C "$src" rev-parse HEAD:tests/helpers/gateway-import-source.mjs)" = fb8823b2bbe1d1fd95b0fd992ed7f35a91f65e18
+          test "$(git -C "$RUNNER_TEMP/tree-workspace" rev-parse HEAD:tests/integration/dev-up-openshell-k3d-real.test.mjs)" = 8d3d7bf8c5c08cd0c4c3cf7cc1defc831592fa16
+          test ! -e "$ref/$g"; cp "$src/$g" "$ref/$g"
+          test "$(git -C "$ref" hash-object "$g")" = 389c5da62d5691dc5e379c4f80215ea4a005dd09
+          cmp -s "$src/$g" "$ref/$g"; git -C "$ref" diff --quiet
+          test "$(git -C "$ref" ls-files --others --exclude-standard)" = "$g"
+          echo 'Verified: only the exact offline response test was added to the reference checkout'
+      - name: Offline Source receipt decisions — reference
+        if: ${{ !cancelled() && steps.inputs.outcome == 'success' }}
         run: |
           set -euo pipefail
           umask 077
-          tag=before
-          cd "$RUNNER_TEMP/tree-$tag"
+          side=reference
+          cd "$RUNNER_TEMP/tree-$side"
           rc=0
-          TMPDIR="$RUNNER_TEMP" go test -count=1 -run '^TestGatewayImportExplainsDedicatedRefusals$' -v ./internal/occcli >"$RUNNER_TEMP/go-$tag.log" 2>&1 || rc=$?
-          python3 - "$tag" "$rc" "$RUNNER_TEMP/go-$tag.log" <<'GO_RESULT'
-          import sys,re
-          from pathlib import Path
-          side,rc,file=sys.argv[1:];log=Path(file).read_text(errors='replace')
-          rows=re.findall(r'^\s*--- (PASS|FAIL|SKIP): TestGatewayImportExplainsDedicatedRefusals/(settings|outage|unsupported|nonprinting)\s+\(',log,re.M)
-          expected={k:'PASS' for k in ('settings','outage','unsupported','nonprinting')}
-          if side=='before': expected['settings']='FAIL'
-          for status,case in rows: print('Go',side,case,status)
-          generic='got the Installation does not advertise Dedicated OpenClaw provisioning; check the Sandbox and Compute Drivers' in log
-          print('Go',side,'exit='+rc,'settingsGenericDriverMessage='+str(generic).lower())
-          if len(rows)!=4 or {k:v for v,k in rows}!=expected or int(rc)!=(1 if side=='before' else 0) or (side=='before' and not generic):
-              sys.exit('Go: required case/status/reason not observed')
-          GO_RESULT
-      - name: Go CLI refusal fixtures — after
-        if: ${{ !cancelled() && steps.cluster.outcome == 'success' && steps.inputs.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          umask 077
-          tag=after
-          cd "$RUNNER_TEMP/tree-$tag"
-          rc=0
-          TMPDIR="$RUNNER_TEMP" go test -count=1 -run '^TestGatewayImportExplainsDedicatedRefusals$' -v ./internal/occcli >"$RUNNER_TEMP/go-$tag.log" 2>&1 || rc=$?
-          python3 - "$tag" "$rc" "$RUNNER_TEMP/go-$tag.log" <<'GO_RESULT'
-          import sys,re
-          from pathlib import Path
-          side,rc,file=sys.argv[1:];log=Path(file).read_text(errors='replace')
-          rows=re.findall(r'^\s*--- (PASS|FAIL|SKIP): TestGatewayImportExplainsDedicatedRefusals/(settings|outage|unsupported|nonprinting)\s+\(',log,re.M)
-          expected={k:'PASS' for k in ('settings','outage','unsupported','nonprinting')}
-          if side=='before': expected['settings']='FAIL'
-          for status,case in rows: print('Go',side,case,status)
-          generic='got the Installation does not advertise Dedicated OpenClaw provisioning; check the Sandbox and Compute Drivers' in log
-          print('Go',side,'exit='+rc,'settingsGenericDriverMessage='+str(generic).lower())
-          if len(rows)!=4 or {k:v for v,k in rows}!=expected or int(rc)!=(1 if side=='before' else 0) or (side=='before' and not generic):
-              sys.exit('Go: required case/status/reason not observed')
-          GO_RESULT
-      - name: Prepare repository-pinned pnpm for the selector only
-        id: pm
-        if: ${{ !cancelled() && steps.cluster.outcome == 'success' && steps.inputs.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          umask 077
-          dir="$RUNNER_TEMP/selector-tools"
-          mkdir -m 700 "$dir" "$dir/bin"
-          pin=$(node -p "require(process.argv[1]).packageManager" "$RUNNER_TEMP/tree-after/package.json")
-          test "$pin" = "$(node -p "require(process.argv[1]).packageManager" "$RUNNER_TEMP/tree-before/package.json")"
-          [[ $pin =~ ^pnpm@([0-9]+\.[0-9]+\.[0-9]+)\+sha512\.([0-9a-f]{128})$ ]]
-          ver=${BASH_REMATCH[1]}; hash=${BASH_REMATCH[2]}
-          test "$ver" = 11.15.1
-          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --retry 2 --max-time 65 "https://registry.npmjs.org/pnpm/-/pnpm-$ver.tgz" -o "$dir/pnpm.tgz" 2>"$dir/pull.err" || { echo 'JS dependency setup: pinned pnpm download failed'; exit 1; }
-          echo "$hash  $dir/pnpm.tgz" | sha512sum -c --status || { echo 'JS dependency setup: pnpm pin mismatch'; exit 1; }
-          tar -xzf "$dir/pnpm.tgz" -C "$dir"
-          rel=$(node -p 'require(process.argv[1]).bin.pnpm' "$dir/package/package.json")
-          [[ $rel == bin/pnpm.* || $rel == ./bin/pnpm.* ]]
-          ln -s "$dir/package/$rel" "$dir/bin/pnpm"
-          test "$("$dir/bin/pnpm" --version)" = "$ver"
-          echo "$dir/bin" >> "$GITHUB_PATH"
-          echo "JS dependency setup: verified pnpm $ver"
-      - name: OpenShell browser destination and Gateway selector — before
-        if: ${{ !cancelled() && steps.cluster.outcome == 'success' && steps.inputs.outcome == 'success' && steps.pm.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          umask 077
-          tag=before
-          cd "$RUNNER_TEMP/tree-$tag"
-          test "$(node -v)" = v24.22.1 && test "$(pnpm --version)" = 11.15.1
-          dep=0
-          CI=true timeout 300s pnpm install --frozen-lockfile --store-dir "$RUNNER_TEMP/selector-pnpm-store" --reporter=append-only >"$RUNNER_TEMP/install-$tag.log" 2>&1 || dep=$?
-          if [[ $dep != 0 ]]; then
-            python3 - "$tag" "$dep" "$RUNNER_TEMP/install-$tag.log" <<'DEP_RESULT'
+          TMPDIR="$RUNNER_TEMP" go test -v -count=1 -run '^TestGatewayImportSourceReceipt$' ./internal/occcli >"$RUNNER_TEMP/receipt-$side.log" 2>&1 || rc=$?
+          python3 - "$side" "$rc" "$RUNNER_TEMP/receipt-$side.log" <<'RECEIPT'
           import re,sys
           from pathlib import Path
-          s=Path(sys.argv[3]).read_text(errors='replace')
-          code=re.search(r'\b(ERR_PNPM_[A-Z_]{2,55}|ERR_MODULE_NOT_FOUND|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ENOSPC)\b',s)
-          print('JS',sys.argv[1],'dependency install failed; exit='+sys.argv[2], 'category='+(code[1] if code else 'unreported'))
-          DEP_RESULT
-            exit "$dep"
-          fi
-          test -d node_modules && test -d apps/controller/node_modules
-          echo "JS $tag frozen workspace graph installed"
-          rc=0
-          timeout 210s node --test --test-name-pattern='^OpenShell browser runner retains the destination for refusal before Local Setup$' --test-reporter=tap tests/integration/ci-runner.test.ts >"$RUNNER_TEMP/selector-$tag.tap" 2>&1 || rc=$?
-          python3 - "$tag" "$rc" "$RUNNER_TEMP/selector-$tag.tap" <<'JS_RESULT'
-          import re,sys
-          from pathlib import Path
-          side,rc,file=sys.argv[1:];tap=Path(file).read_text(errors='replace')
-          rows=re.findall(r'^\s*(not ok|ok)\s+\d+\s+-\s+(custom|public|unset|gateway)(?:\s+#\s*(SKIP|TODO)[^\n]*)?\s*$',tap,re.M)
-          exp={k:'ok' for k in ('custom','public','unset','gateway')}
-          if side=='before':exp['gateway']='not ok'
-          for state,case,skip in rows:print('JS',side,case,skip or ('PASS' if state=='ok' else 'FAIL'))
-          zero=bool(re.search(r'(?<![\w-])selected-zero(?![\w-])|selected file produced no test cases',tap))
-          print('JS',side,'exit='+rc,'selectedZero='+str(zero).lower())
-          if not rows or not all(k in {b for _,b,_ in rows} for k in exp):
-              for label in ('ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND','ERR_UNKNOWN_FILE_EXTENSION','ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING','ENOSPC'):
-                  if label in tap:print('JS graph diagnostic:',label)
-          skipped=re.search(r'^# skipped (\d+)\s*$',tap,re.M)
-          if skipped:print('JS',side,'reported skips='+skipped[1])
-          if len(rows)!=4 or any(h for _,_,h in rows) or {k:v for v,k,_ in rows}!=exp or int(rc)!=(1 if side=='before' else 0) or (side=='before' and not zero) or not skipped or skipped[1]!='0':
-              sys.exit('JS: required selector statuses or reason not observed')
-          JS_RESULT
-      - name: OpenShell browser destination and Gateway selector — after
-        if: ${{ !cancelled() && steps.cluster.outcome == 'success' && steps.inputs.outcome == 'success' && steps.pm.outcome == 'success' }}
+          side,code,file=sys.argv[1:];text=Path(file).read_text(errors="replace")
+          cases=("missing_grant","restriction","other_namespace","generic_forbidden","unconfirmed")
+          rows=re.findall(r"^\s*--- (FAIL|PASS|SKIP): TestGatewayImportSourceReceipt/(missing_grant|restriction|other_namespace|generic_forbidden|unconfirmed)\s+\(",text,re.M)
+          expected={k:"PASS" for k in cases}
+          if side=="reference":expected.update(missing_grant="FAIL",restriction="FAIL")
+          for verdict,name in rows:print("Receipt",side,name,verdict)
+          unknown=len(re.findall(r'expected a redacted remedy containing "ask your IAM administrator", got Source enrollment was not confirmed\.[^\n]*reconcile custody',text))
+          print("Receipt",side,"exit="+code,"uncertainInsteadOfDenied="+str(unknown))
+          if len(rows)!=5 or {k:v for v,k in rows}!=expected or int(code)!=(1 if side=="reference" else 0) or unknown!=(2 if side=="reference" else 0):
+              sys.exit("Receipt: expected outcome not verified")
+          RECEIPT
+      - name: Offline Source receipt decisions — source
+        if: ${{ !cancelled() && steps.inputs.outcome == 'success' }}
         run: |
           set -euo pipefail
           umask 077
-          tag=after
-          cd "$RUNNER_TEMP/tree-$tag"
-          test "$(node -v)" = v24.22.1 && test "$(pnpm --version)" = 11.15.1
-          dep=0
-          CI=true timeout 300s pnpm install --frozen-lockfile --store-dir "$RUNNER_TEMP/selector-pnpm-store" --reporter=append-only >"$RUNNER_TEMP/install-$tag.log" 2>&1 || dep=$?
-          if [[ $dep != 0 ]]; then
-            python3 - "$tag" "$dep" "$RUNNER_TEMP/install-$tag.log" <<'DEP_RESULT'
-          import re,sys
-          from pathlib import Path
-          s=Path(sys.argv[3]).read_text(errors='replace')
-          code=re.search(r'\b(ERR_PNPM_[A-Z_]{2,55}|ERR_MODULE_NOT_FOUND|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ENOSPC)\b',s)
-          print('JS',sys.argv[1],'dependency install failed; exit='+sys.argv[2], 'category='+(code[1] if code else 'unreported'))
-          DEP_RESULT
-            exit "$dep"
-          fi
-          test -d node_modules && test -d apps/controller/node_modules
-          echo "JS $tag frozen workspace graph installed"
+          side=source
+          cd "$RUNNER_TEMP/tree-$side"
           rc=0
-          timeout 210s node --test --test-name-pattern='^OpenShell browser runner retains the destination for refusal before Local Setup$' --test-reporter=tap tests/integration/ci-runner.test.ts >"$RUNNER_TEMP/selector-$tag.tap" 2>&1 || rc=$?
-          python3 - "$tag" "$rc" "$RUNNER_TEMP/selector-$tag.tap" <<'JS_RESULT'
+          TMPDIR="$RUNNER_TEMP" go test -v -count=1 -run '^TestGatewayImportSourceReceipt$' ./internal/occcli >"$RUNNER_TEMP/receipt-$side.log" 2>&1 || rc=$?
+          python3 - "$side" "$rc" "$RUNNER_TEMP/receipt-$side.log" <<'RECEIPT'
           import re,sys
           from pathlib import Path
-          side,rc,file=sys.argv[1:];tap=Path(file).read_text(errors='replace')
-          rows=re.findall(r'^\s*(not ok|ok)\s+\d+\s+-\s+(custom|public|unset|gateway)(?:\s+#\s*(SKIP|TODO)[^\n]*)?\s*$',tap,re.M)
-          exp={k:'ok' for k in ('custom','public','unset','gateway')}
-          if side=='before':exp['gateway']='not ok'
-          for state,case,skip in rows:print('JS',side,case,skip or ('PASS' if state=='ok' else 'FAIL'))
-          zero=bool(re.search(r'(?<![\w-])selected-zero(?![\w-])|selected file produced no test cases',tap))
-          print('JS',side,'exit='+rc,'selectedZero='+str(zero).lower())
-          if not rows or not all(k in {b for _,b,_ in rows} for k in exp):
-              for label in ('ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND','ERR_UNKNOWN_FILE_EXTENSION','ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING','ENOSPC'):
-                  if label in tap:print('JS graph diagnostic:',label)
-          skipped=re.search(r'^# skipped (\d+)\s*$',tap,re.M)
-          if skipped:print('JS',side,'reported skips='+skipped[1])
-          if len(rows)!=4 or any(h for _,_,h in rows) or {k:v for v,k,_ in rows}!=exp or int(rc)!=(1 if side=='before' else 0) or (side=='before' and not zero) or not skipped or skipped[1]!='0':
-              sys.exit('JS: required selector statuses or reason not observed')
-          JS_RESULT
+          side,code,file=sys.argv[1:];text=Path(file).read_text(errors="replace")
+          cases=("missing_grant","restriction","other_namespace","generic_forbidden","unconfirmed")
+          rows=re.findall(r"^\s*--- (FAIL|PASS|SKIP): TestGatewayImportSourceReceipt/(missing_grant|restriction|other_namespace|generic_forbidden|unconfirmed)\s+\(",text,re.M)
+          expected={k:"PASS" for k in cases}
+          if side=="reference":expected.update(missing_grant="FAIL",restriction="FAIL")
+          for verdict,name in rows:print("Receipt",side,name,verdict)
+          unknown=len(re.findall(r'expected a redacted remedy containing "ask your IAM administrator", got Source enrollment was not confirmed\.[^\n]*reconcile custody',text))
+          print("Receipt",side,"exit="+code,"uncertainInsteadOfDenied="+str(unknown))
+          if len(rows)!=5 or {k:v for v,k in rows}!=expected or int(code)!=(1 if side=="reference" else 0) or unknown!=(2 if side=="reference" else 0):
+              sys.exit("Receipt: expected outcome not verified")
+          RECEIPT
+      - name: Prepare verifier and confirm the disposable loopback target
+        id: fixture
+        if: ${{ !cancelled() && steps.inputs.outcome == 'success' && steps.cluster.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/clean-check"
+          mkdir -m 700 "$root" "$root/home" "$root/bin"
+          runtime=$(docker create --network none "$OCC_KUBERNETES_RUNTIME_IMAGE" node --version)
+          trap 'docker rm -v "$runtime" >/dev/null' EXIT
+          docker cp "$runtime:/app/node_modules/openclaw" "$root/openclaw-package"
+          ln -s "$root/openclaw-package/openclaw.mjs" "$root/bin/openclaw"
+          export PATH="$root/bin:$PATH" HOME="$root/home" OPENCLAW_HOME="$root/home"
+          cd "$HOME"
+          state="$OCC_DEVELOPMENT_STATE_DIRECTORY"
+          [[ $state == "$RUNNER_TEMP/disposable-state" && $(realpath -e "$state") == "$state" ]]
+          key="$state/initial-admin-service-key.json"
+          [[ -O $key && -f $key && ! -L $key && $(stat -c '%a' "$key") == 600 ]]
+          cluster=$(jq -er --arg repo "$GITHUB_WORKSPACE/release" --arg key "$key" 'select(.version==3 and .deploymentMode=="k3d" and .sandboxDriver=="openshell" and .computeDriver=="kubernetes" and .containerEngine=="docker" and .repository==$repo and .apiPort==3000 and .keyOwned and .keyPath==$key) | .cluster | select(test("^occ-dev-[a-z0-9]{10}$"))' "$state/state.json")
+          docker inspect "k3d-$cluster-serverlb" | jq -e --arg c "$cluster" '.[0] | .State.Running and .Config.Labels["k3d.cluster"]==$c and (.NetworkSettings.Ports["30080/tcp"]==[{"HostIp":"127.0.0.1","HostPort":"3000"}])' >/dev/null
+          export OCC_URL=http://127.0.0.1:3000 OCC_SERVICE_KEY_FILE="$key"
+          ns=$("$RUNNER_TEMP/source-occ" namespace list -o json 2>"$root/ns.err"|jq -er 'map(select(.name=="default" and .status=="ready"))|select(length==1)|.[0].id')
+          [[ $ns =~ ^[[:alnum:]_-]+$ ]]
+          printf 'OCC_URL=%s\nOCC_SERVICE_KEY_FILE=%s\nOCC_NAMESPACE=%s\n' "$OCC_URL" "$key" "$ns" >>"$GITHUB_ENV"
+          echo 'Loopback k3d Installation and ready Namespace confirmed'
+      - name: Create the private full Source fixture archive
+        id: backup
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/clean-check"
+          export HOME="$root/home" PATH="$root/bin:$PATH"
+          cd "$HOME"
+          env -i PATH="$PATH" HOME="$HOME" OPENCLAW_HOME="$HOME" openclaw setup --baseline >"$root/setup.log" 2>&1 || { echo 'Stock backup: baseline setup failed'; exit 1; }
+          env -i PATH="$PATH" HOME="$HOME" OPENCLAW_HOME="$HOME" openclaw backup create --verify --output "$root/stock-full.tar.gz" >"$root/backup.log" 2>&1 || { echo 'Stock backup: capture failed'; exit 1; }
+          env -i PATH="$PATH" HOME="$HOME" OPENCLAW_HOME="$HOME" openclaw backup verify "$root/stock-full.tar.gz" --json >"$root/verified.json" 2>"$root/verify.log" || { echo 'Stock backup: verification failed'; exit 1; }
+          jq -e '.ok==true and ((.profile // "")=="") and .sqliteInventoryVerified==true and .symlinkCount==0' "$root/verified.json" >/dev/null
+          echo 'Private full stock backup verified'
+      - name: Authorized Source helper — before
+        if: ${{ !cancelled() && steps.backup.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          node validation/scripts/qualification/gateway-clean-proof.mjs source before
+      - name: Authorized Source helper — after
+        if: ${{ !cancelled() && steps.backup.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          node validation/scripts/qualification/gateway-clean-proof.mjs source after
+      - name: Read-only workspace helper — before
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          node validation/scripts/qualification/gateway-clean-proof.mjs workspace before
+      - name: Read-only workspace helper — after
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          node validation/scripts/qualification/gateway-clean-proof.mjs workspace after
       - name: Stop this stack
         id: teardown
         if: always() && env.OCC_DEVELOPMENT_STATE_DIRECTORY != ''
