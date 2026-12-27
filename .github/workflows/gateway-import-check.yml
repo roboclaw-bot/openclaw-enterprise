@@ -75,7 +75,7 @@ jobs:
           if ! ./bin/occ dev up >/dev/null 2>&1; then echo "Catalog: release dev up failed"; exit 1; fi
           if ! ./bin/occ dev check >/dev/null 2>&1; then echo "Catalog: release dev check failed"; exit 1; fi
           echo "Catalog: release occ dev check passed"
-      - name: Compare the two queued IAM outcomes and CLI terminal remedies
+      - name: Compare queued IAM outcomes with restricted outage readback
         run: |
           set -euo pipefail
           budget=$((CATALOG_START + 1445 - $(date +%s)))

@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { observe, readback, reporter } from "./observe.mjs";
 import { startPod, cleanup } from "../gateway-catalog/pod.mjs";
 
 const e = process.env,
@@ -129,28 +130,6 @@ function nodeVerdict(tap, side, rc) {
     );
   });
 }
-function goVerdict(r, side) {
-  const old = side === "before",
-    text = r.stdout ?? "";
-  if (r.error || r.signal || r.status !== Number(old)) return false;
-  const ls = text.split(/\r?\n/);
-  if (
-    ls.filter((x) => x === "=== RUN   TestGatewayVersionTerminalRemedies").length !== 1 ||
-    ls.filter((x) => /^=== RUN|--- (PASS|SKIP|FAIL):/.test(x)).length !== 2 ||
-    !ls.some((x) =>
-      x.startsWith("--- " + (old ? "FAIL" : "PASS") + ": TestGatewayVersionTerminalRemedies ("),
-    )
-  )
-    return false;
-  const errors = ls.filter((x) => x.includes("unexpected terminal remedy for"));
-  return old
-    ? errors.length === 1 &&
-        errors[0].includes('unexpected terminal remedy for "dependency":') &&
-        errors[0].includes(
-          "Inspect the worker's version-check outcome and Job readiness before trying again.",
-        )
-    : errors.length === 0;
-}
 async function main() {
   process.umask(0o077);
   mark("inputs");
@@ -202,40 +181,6 @@ async function main() {
       }
       checkSource(side);
       say("side=" + side + " source and test blobs verified");
-      mark("cli-remedy");
-      const go = spawnSync(
-        "go",
-        ["test", "./internal/occcli", "-run", "^TestGatewayVersionTerminalRemedies$", "-count=1"],
-        {
-          cwd: src,
-          env: {
-            ...stepEnv,
-            GOFLAGS: "-mod=readonly -v",
-            GOMODCACHE: e.GOMODCACHE,
-            GOCACHE: e.GOCACHE,
-            GOPROXY: "off",
-            GOTOOLCHAIN: "local",
-          },
-          stdio: ["ignore", "pipe", "pipe"],
-          encoding: "utf8",
-          timeout: 210000,
-          maxBuffer: 8 << 20,
-        },
-      );
-      if (goVerdict(go, side)) {
-        say("side=" + side + " go-exit=" + go.status + " selected=1 skipped=0");
-        say(
-          "side=" +
-            side +
-            " cli=" +
-            (side === "before"
-              ? "baseline-wrong-dependency-remedy-only"
-              : "all-three-remedies-pass"),
-        );
-      } else {
-        say("category=" + (go.error?.code === "ETIMEDOUT" ? "timeout" : "go-verdict"));
-        failures.push("cli-remedy");
-      }
       const dbName = "openclaw_iam_audit_" + randomBytes(8).toString("hex");
       const clients = [];
       let made = false;
@@ -289,7 +234,7 @@ async function main() {
             " TO occ_migrator; REVOKE CREATE ON SCHEMA public FROM PUBLIC; CREATE SCHEMA occ AUTHORIZATION occ_migrator; CREATE SCHEMA drizzle AUTHORIZATION occ_migrator;",
         );
         const [migrator, migUrl] = await connect(f.migrationUrl, "occ_migrator");
-        const [, appUrl] = await connect(f.applicationUrl, "occ_app");
+        const [app, appUrl] = await connect(f.applicationUrl, "occ_app");
         mark("stock-production-migrate");
         const pkg = require(join(src, "package.json"));
         assert.equal(
@@ -327,17 +272,31 @@ async function main() {
           [
             "--test",
             "--test-concurrency=1",
+            "--test-reporter=tap",
+            "--test-reporter-destination=stdout",
+            "--test-reporter=" + reporter,
+            "--test-reporter-destination=stderr",
             "--test-name-pattern=^a queued Gateway version check",
             file,
           ],
-          { OCC_TEST_DATABASE_URL: appUrl, NODE_OPTIONS: "--test-reporter=tap" },
+          { OCC_TEST_DATABASE_URL: appUrl },
           160000,
         );
         const tap = r.stdout ?? "";
-        if (tap.split(/\r?\n/).filter((l) => l === "ok 1 - " + title).length === 1)
-          say("side=" + side + " denial-control=pass");
-        if (!r.error && !r.signal && nodeVerdict(tap, side, r.status)) {
+        const print = (line) => say("diag " + side + " " + line);
+        const nativeOK = observe(r, side, print);
+        const tapOK = !r.error && !r.signal && nodeVerdict(tap, side, r.status);
+        print("tap-verdict=" + (tapOK ? "match" : "no-match"));
+        mark("outage-aggregate");
+        let dbOK = false;
+        try {
+          dbOK = await readback(app, side, print);
+        } catch {
+          print("readback=unavailable");
+        }
+        if (!r.error && !r.signal && r.status === Number(side === "before") && nativeOK && dbOK) {
           say("side=" + side + " node-exit=" + r.status + " selected=2 skipped=0");
+          say("side=" + side + " denial-control=pass");
           say(
             "side=" +
               side +
@@ -347,20 +306,11 @@ async function main() {
                 : "dependency-no-dispatch-no-denial-get-replay"),
           );
         } else {
-          const text = tap + "\n" + (r.stderr ?? "");
-          say(
-            "category=" +
-              (r.error?.code === "ETIMEDOUT"
-                ? "timeout"
-                : /ERR_MODULE_NOT_FOUND|Cannot find package/.test(text)
-                  ? "dependency"
-                  : /42501|permission denied/i.test(text)
-                    ? "permission"
-                    : /ECONNREFUSED/i.test(text)
-                      ? "connection"
-                      : /ERR_ASSERTION/.test(text)
-                        ? "assertion"
-                        : "tap-verdict"),
+          print(
+            "strict-events=" +
+              (nativeOK ? "match" : "no-match") +
+              " aggregate=" +
+              (dbOK ? "match" : "no-match"),
           );
           failures.push("registered-audit");
         }

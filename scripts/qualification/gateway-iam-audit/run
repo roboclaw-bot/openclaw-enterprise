@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One stock stack, isolated PostgreSQL fixtures and two exact source revisions.
+# Diagnostic continuation on the exact earlier comparison, without repeating CLI tests.
 set -Eeuo pipefail
 umask 077
 exec 2>/dev/null
@@ -31,13 +31,14 @@ invoke(){
    env -i PATH="$PATH" HOME="$CATALOG_ROOT" TMPDIR="$CATALOG_ROOT/tmp" \
      CATALOG_SRC="$CATALOG_SRC" CATALOG_PROJECT="$CATALOG_PROJECT" CATALOG_ROOT="$CATALOG_ROOT" CATALOG_RELEASE="$release" \
      CATALOG_START="$CATALOG_START" OCC_DEVELOPMENT_STATE_DIRECTORY="$OCC_DEVELOPMENT_STATE_DIRECTORY" \
-     GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)" node "$validation/scripts/qualification/gateway-iam-audit/audit.mjs" "$1" | \
-     grep --line-buffered -E '^(IAM audit: (stage=[a-z0-9-]{1,40}|failed stage=[a-z0-9-]{1,40}|exact inputs verified|side=(before|after) (source and test blobs verified|isolated role and 164 receipts verified|fixture database removed|denial-control=pass|outage=baseline-wrong-authorization|outage=dependency-no-dispatch-no-denial-get-replay|cli=baseline-wrong-dependency-remedy-only|cli=all-three-remedies-pass|node-exit=[01] selected=2 skipped=0|go-exit=[01] selected=1 skipped=0)|both comparisons qualified|category=(assertion|dependency|permission|connection|timeout|unclassified|process|go-verdict|tap-verdict))|Catalog: (owned (Pod|namespace) absent|namespace (absent|not claimed)|stage=pod-delete-incomplete))$'
+     node "$validation/scripts/qualification/gateway-iam-audit/audit.mjs" "$1" | \
+     grep --line-buffered -E '^(IAM audit: (stage=[a-z0-9-]{1,40}|failed stage=[a-z0-9-]{1,40}|exact inputs verified|side=(before|after) (source and test blobs verified|isolated role and 164 receipts verified|fixture database removed|denial-control=pass|outage=baseline-wrong-authorization|outage=dependency-no-dispatch-no-denial-get-replay|cli=baseline-wrong-dependency-remedy-only|cli=all-three-remedies-pass|node-exit=[01] selected=2 skipped=0|go-exit=[01] selected=1 skipped=0)|diag (before|after) (process-exit=(none|[0-9]{1,3}) completion=(exit|signal|spawn-error|timeout)|case=(outage|denial|other) (event=(start|enqueue)|result=(pass|skip|fail|todo|not-reported)|duration=(lt1s|lt10s|lt30s|lt60s|ge60s|unknown)|error-kind=(TypeError|RangeError|AssertionError|AggregateError)|error-class=[a-z0-9-]{1,36}|failure-type=[a-zA-Z]{1,30}|frame=[a-z.-]{1,55}:[0-9]{1,6}|expected-actual=(exact-baseline-row|not-matched))|summary=(not-reported|([0-9]{1,2}|unknown)(,([0-9]{1,2}|unknown)){6})|stream-class=[a-z0-9-]{1,36}|tap-verdict=(match|no-match)|strict-events=(match|no-match) aggregate=(match|no-match)|readback=unavailable|readback namespaces=([0-9]{1,2}|out-of-range) rows=([0-9]{1,2}|out-of-range) denials=([0-9]{1,2}|out-of-range) attempts=(none|[0-9]{1,2}|out-of-range)|readback state=[a-z_]{1,20} reason=[a-zA-Z_]{1,45}|readback dispatched=(true|false|none|unknown) resolved=(true|false|none|unknown) receipt=(true|false|none|unknown) measured=(true|false|none|unknown))|both comparisons qualified|category=(assertion|dependency|permission|connection|timeout|unclassified|process|go-verdict|tap-verdict))|Catalog: (owned (Pod|namespace) absent|namespace (absent|not claimed)|stage=pod-delete-incomplete))$'
 }
 case "$1" in
  prepare)
    stage=immutable-source
-   [[ $(git -C "$validation" show -s --format=%P HEAD) == "caa4ee2df1ed5b00be05c784cd92911d0f356cb9 $candidate" &&
+   [[ $(git -C "$validation" show -s --format=%P HEAD) == e991a42a285f31edc96670d020e088e7f1bcd725 &&
+      $(git -C "$validation" show -s --format=%P HEAD^) == "caa4ee2df1ed5b00be05c784cd92911d0f356cb9 $candidate" &&
       $(git -C "$validation" rev-parse "$candidate^") == "$baseline" &&
       $(git -C "$validation" rev-parse "$baseline^{tree}") == afc472f49a2aaa96b2e00975d46e47efc0c4cdd3 &&
       $(git -C "$validation" rev-parse HEAD:scripts/qualification/gateway-catalog/pod.mjs) == c3f93fb826772c6a7300a05c853060b44ecc1604 ]]
@@ -56,7 +57,6 @@ case "$1" in
    export PATH="$CATALOG_ROOT/bin:$PATH"
    cd "$CATALOG_SRC"; [[ $(pnpm --version) == 11.15.1 ]]
    pnpm install --frozen-lockfile --ignore-scripts --store-dir "$CATALOG_ROOT/store" >/dev/null
-   GOFLAGS=-mod=readonly GIT_TERMINAL_PROMPT=0 go mod download >/dev/null
    stage=input-validation
    invoke inputs
    printf 'Catalog: frozen candidate dependencies verified\n'
