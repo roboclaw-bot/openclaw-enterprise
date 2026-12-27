@@ -1,0 +1,375 @@
+// Run only in the disposable k3d probe Pod. No archived configuration is executed.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+
+class Unqualified extends Error {}
+const sdkReasons = ["sdk", "session-inventory", "raw-inventory", "topology", "non-text"];
+const base = "/proof";
+const launcher = "/app/node_modules/openclaw/openclaw.mjs";
+const helper = path.join(import.meta.dirname, "history.mjs");
+const json = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+const save = (file, value) =>
+  fs.writeFileSync(file, JSON.stringify(value), { flag: "wx", mode: 0o600 });
+const nonce = () => randomBytes(32).toString("hex");
+const digest = (value) => createHash("sha256").update(value).digest("hex");
+const remove = (file) => fs.rmSync(file, { recursive: true });
+const phase = (name) => process.stdout.write(`gateway-history: ${name}\n`);
+
+function profile(name, port, sourceSetting) {
+  const root = path.join(base, name);
+  fs.mkdirSync(root);
+  for (const sub of ["state/workspace", "home", "tmp"]) {
+    fs.mkdirSync(path.join(root, sub), { recursive: true });
+  }
+  const state = path.join(root, "state");
+  const config = path.join(state, "openclaw.json");
+  const token = nonce();
+  save(config, {
+    gateway: { mode: "local", bind: "loopback", port, auth: { mode: "token", token } },
+    agents: {
+      defaults: {
+        workspace: path.join(state, "workspace"),
+        skipBootstrap: true,
+        heartbeat: { every: "0m" },
+      },
+    },
+    cron: { enabled: false },
+    plugins: { enabled: false },
+    ...(sourceSetting ? { messages: { responsePrefix: sourceSetting } } : {}),
+  });
+  const home = path.join(root, "home");
+  const tmp = path.join(root, "tmp");
+  return {
+    root,
+    state,
+    config,
+    port,
+    token,
+    env: {
+      PATH: "/usr/local/bin:/usr/bin:/bin",
+      HOME: home,
+      OPENCLAW_HOME: home,
+      OPENCLAW_STATE_DIR: state,
+      OPENCLAW_CONFIG_PATH: config,
+      TMPDIR: tmp,
+      TMP: tmp,
+      TEMP: tmp,
+      XDG_CONFIG_HOME: path.join(home, "config"),
+      XDG_CACHE_HOME: path.join(home, "cache"),
+      XDG_DATA_HOME: path.join(home, "data"),
+      XDG_STATE_HOME: path.join(home, "state"),
+      OPENCLAW_NO_RESPAWN: "1",
+    },
+  };
+}
+
+function node(who, args, timeout = 90000) {
+  try {
+    return execFileSync(process.execPath, args, {
+      cwd: who.env.HOME,
+      env: who.env,
+      timeout,
+      killSignal: "SIGKILL",
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 2 << 20,
+      encoding: "utf8",
+    });
+  } catch (error) {
+    const reason = args[0] === helper && sdkReasons[error.status - 20];
+    if (reason) {
+      throw new Unqualified(reason);
+    }
+    throw error;
+  }
+}
+const cli = (who, ...args) => node(who, [launcher, ...args]);
+const rpc = (who, method, params = {}) =>
+  JSON.parse(
+    cli(
+      who,
+      "gateway",
+      "call",
+      method,
+      "--params",
+      JSON.stringify(params),
+      "--json",
+      "--timeout",
+      "10000",
+    ),
+  );
+
+function pairedDevices(who) {
+  return rpc(who, "device.pair.list")
+    .paired.map(({ deviceId }) => digest(deviceId))
+    .sort();
+}
+
+function disabledJobs(who, name) {
+  const result = rpc(who, "cron.list", { includeDisabled: true, query: name });
+  assert.equal(result.hasMore, false);
+  return result.jobs.filter((job) => job.name === name && !job.enabled).map((job) => job.id);
+}
+
+function checkNoArtifacts(who, sessionKey) {
+  try {
+    assert.deepEqual(rpc(who, "artifacts.list", { sessionKey }).artifacts, []);
+  } catch {
+    throw new Unqualified("artifacts");
+  }
+}
+
+async function gateway(who, visit) {
+  const child = spawn(process.execPath, [launcher, "gateway", "run"], {
+    cwd: who.env.HOME,
+    env: who.env,
+    stdio: "ignore",
+  });
+  const ended = new Promise((resolve, reject) => {
+    child.once("exit", (code, signal) => resolve({ code, signal }));
+    child.once("error", reject);
+  });
+  try {
+    const expires = Date.now() + 90000;
+    for (;;) {
+      assert.ok(child.exitCode === null && child.signalCode === null && Date.now() < expires);
+      try {
+        rpc(who, "health");
+        break;
+      } catch {
+        await delay(700);
+      }
+    }
+    return await visit();
+  } finally {
+    child.kill("SIGTERM");
+    const timer = setTimeout(() => child.kill("SIGKILL"), 15000);
+    try {
+      const { code, signal } = await ended;
+      assert.ok(code === 0 || signal === "SIGTERM");
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+// Observation only. Stock startup and the stock local client create the binding.
+// Never manufacture a receipt or relocate a bound pair.
+function localIdentity(who) {
+  const shared = path.join(who.state, "state/openclaw.sqlite");
+  const current = fs.statSync(shared, { bigint: true });
+  const db = new DatabaseSync(path.join(who.state, "client/credentials.sqlite"), {
+    readOnly: true,
+  });
+  try {
+    const row = db
+      .prepare("SELECT phase, source_store FROM client_credential_migration WHERE version = 1")
+      .get();
+    assert.equal(row.phase, "complete");
+    const bound = JSON.parse(row.source_store).sharedFile;
+    assert.equal(path.resolve(who.state, bound.path), fs.realpathSync(shared));
+    assert.equal(bound.ino, String(current.ino));
+    assert.equal(bound.dev, String(current.dev));
+    const identity = db
+      .prepare("SELECT device_id FROM device_identities WHERE identity_key = 'primary'")
+      .get();
+    assert.ok(identity?.device_id);
+    return digest(identity.device_id);
+  } finally {
+    db.close();
+  }
+}
+
+async function scenario() {
+  process.umask(0o077);
+  assert.deepEqual(process.argv.slice(2), []);
+  assert.equal(process.getuid(), 1000);
+  assert.equal(fs.statfsSync(base).type, 0x01021994); // tmpfs
+  assert.deepEqual(fs.readdirSync(base), []);
+  assert.match(
+    fs.readFileSync("/run/gateway-history-scope/namespace", "utf8"),
+    /^gateway-history-[a-z0-9]{5}$/,
+  );
+  assert.equal(fs.existsSync("/var/run/secrets/kubernetes.io/serviceaccount/token"), false);
+  assert.equal(
+    json("/opt/oce/runtime/provenance.json").commit,
+    "8ed97a8df5fed1fa52fe6684302fe71728d0d2fe",
+  );
+  assert.equal(
+    json("/opt/oce/runtime/build.json").commit,
+    "433db8334ceb6f1c23b4d0ababe67899fcb76112",
+  );
+  const version = json("/app/node_modules/openclaw/package.json").version;
+  const setting = randomUUID();
+  const marker = Buffer.from(nonce());
+  phase("source");
+  const source = profile("source", 18791, setting);
+  cli(source, "setup", "--baseline");
+  fs.writeFileSync(path.join(source.state, "workspace/marker.txt"), marker, { flag: "wx" });
+  const jobName = `qualification-${randomUUID()}`;
+  const expected = await gateway(source, () => {
+    const sessions = [];
+    for (const [i, count] of [2, 3].entries()) {
+      const created = rpc(source, "sessions.create", {
+        agentId: "main",
+        label: `history-probe-${i}`,
+      });
+      assert.ok(
+        created.ok && typeof created.key === "string" && typeof created.sessionId === "string",
+      );
+      // Only the opaque, local dashboard namespace is admitted. Channel, room,
+      // thread and user-supplied keys cannot enter this fixture.
+      assert.match(
+        created.key,
+        /^agent:main:dashboard:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/,
+      );
+      const session = { key: created.key, id: created.sessionId, messages: [] };
+      for (let j = 0; j < count; j++) {
+        const text = randomUUID();
+        const response = rpc(source, "chat.inject", { sessionKey: created.key, message: text });
+        assert.ok(
+          response.ok && typeof response.messageId === "string" && response.messageId.length > 0,
+        );
+        session.messages.push({ text, id: response.messageId });
+      }
+      checkNoArtifacts(source, session.key);
+      sessions.push(session);
+    }
+    rpc(source, "cron.add", {
+      name: jobName,
+      enabled: false,
+      schedule: { kind: "at", at: new Date(Date.now() + 3600000).toISOString() },
+      sessionTarget: "main",
+      wakeMode: "next-heartbeat",
+      payload: { kind: "systemEvent", text: jobName },
+    });
+    if (
+      disabledJobs(source, jobName).length !== 1 ||
+      !pairedDevices(source).includes(localIdentity(source))
+    ) {
+      throw new Unqualified("authority");
+    }
+    return sessions;
+  });
+  assert.equal(new Set(expected.map((s) => s.id)).size, 2);
+  assert.equal(new Set(expected.flatMap((s) => s.messages.map((m) => m.id))).size, 5);
+  save(path.join(base, "expectations.json"), expected);
+  const originalIdentity = localIdentity(source);
+
+  phase("archive");
+  const archive = path.join(base, "capture.tar.gz");
+  cli(source, "backup", "create", "--verify", "--output", archive);
+  remove(source.root); // Neither SDK resolution nor readback can use the live source.
+  const reader = profile("reader", 18792);
+  const report = JSON.parse(cli(reader, "backup", "verify", archive, "--json"));
+  assert.ok(
+    report.ok && report.sqliteInventoryVerified && report.symlinkCount === 0 && !report.profile,
+  );
+  assert.equal(report.runtimeVersion, version);
+  assert.match(report.archiveRoot, /^[A-Za-z0-9][A-Za-z0-9._+-]*$/);
+  const manifest = JSON.parse(
+    execFileSync("tar", ["-xOzf", archive, "--", report.archiveRoot + "/manifest.json"], {
+      cwd: reader.env.HOME,
+      env: reader.env,
+      timeout: 30000,
+      maxBuffer: 1 << 20,
+      stdio: ["ignore", "pipe", "ignore"],
+    }),
+  );
+  assert.equal(manifest.paths.stateDir, source.state);
+  assert.ok(!manifest.postgresSnapshots?.length && !manifest.postgresAnchors?.length);
+  assert.deepEqual(
+    manifest.sqliteSnapshots
+      .filter((s) => s.role === "agent")
+      .map((s) => [s.agentId, s.sourcePath]),
+    [["main", path.join(source.state, "agents/main/agent/openclaw-agent.sqlite")]],
+  );
+  assert.deepEqual(
+    manifest.sqliteSnapshots.filter((s) => s.role === "global").map((s) => s.sourcePath),
+    [path.join(source.state, "state/openclaw.sqlite")],
+  );
+  const stage = path.join(base, "stage");
+  // The only possible input is the local SQLite fixture just created. Do not
+  // accept a user archive or invoke the archived configuration in staging.
+  cli(reader, "backup", "restore", archive, "--target", stage, "--json");
+  const archived = path.join(stage, report.archiveRoot, "payload/posix/proof/source/state");
+  assert.equal(fs.realpathSync(archived), archived);
+  assert.deepEqual(json(path.join(stage, report.archiveRoot, "manifest.json")), manifest);
+  const settings = json(path.join(archived, "openclaw.json")); // data only
+  assert.equal(settings.messages.responsePrefix, setting);
+  assert.equal(settings.gateway.auth.token, source.token);
+  const archivedMarker = fs.readFileSync(path.join(archived, "workspace/marker.txt"));
+  assert.equal(digest(archivedMarker), digest(marker));
+
+  phase("projection");
+  node(reader, [helper, "stage", archived]);
+  remove(stage);
+  fs.unlinkSync(archive);
+  remove(reader.root);
+
+  phase("destination");
+  const destination = profile("destination", 18793);
+  cli(destination, "setup", "--baseline");
+  // Start once to establish the stock state/client pair at its final location.
+  await gateway(destination, () => {});
+  const freshIdentity = localIdentity(destination);
+  assert.notEqual(freshIdentity, originalIdentity);
+  node(destination, [helper, "write", destination.state]);
+  // A selected ordinary file is separate from transcript conversion, not an
+  // OpenShell workspace handoff. Never activate archived bootstrap documents.
+  const documents = path.join(destination.state, "workspace/imported");
+  fs.mkdirSync(documents);
+  const document = path.join(documents, "marker.txt");
+  fs.writeFileSync(document, archivedMarker, { flag: "wx", mode: 0o600 });
+
+  phase("readback");
+  node(destination, [helper, "readback", destination.state]);
+  await gateway(destination, () => {
+    const devices = pairedDevices(destination);
+    if (
+      devices.includes(originalIdentity) ||
+      !devices.includes(freshIdentity) ||
+      disabledJobs(destination, jobName).length
+    ) {
+      throw new Unqualified("authority");
+    }
+    for (const session of expected) {
+      const result = rpc(destination, "chat.history", { sessionKey: session.key, limit: 10 });
+      assert.equal(result.sessionId, session.id);
+      checkNoArtifacts(destination, session.key);
+      assert.deepEqual(
+        result.messages.map((m) => [m.role, m.content.map((b) => [b.type, b.text])]),
+        session.messages.map((m) => ["assistant", [["text", m.text]]]),
+      );
+    }
+  });
+  assert.equal(localIdentity(destination), freshIdentity);
+  const finalConfig = json(destination.config);
+  assert.equal(finalConfig.gateway.auth.token, destination.token);
+  assert.notEqual(destination.token, source.token);
+  assert.equal(finalConfig.messages?.responsePrefix, undefined);
+  assert.equal(digest(fs.readFileSync(document)), digest(marker));
+  for (const gap of [
+    "unindexed-generations",
+    "cold-history",
+    "attachments",
+    "unseeded-authority",
+    "oce-apply",
+  ]) {
+    phase("not-tested=" + gap);
+  }
+  phase("verified");
+}
+
+try {
+  await scenario();
+} catch (error) {
+  if (error instanceof Unqualified) {
+    phase("unqualified=" + error.message);
+  }
+  process.exitCode = 1;
+}

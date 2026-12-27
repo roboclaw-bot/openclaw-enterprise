@@ -1,0 +1,107 @@
+{
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {
+    "name": "gateway-history"
+  },
+  "spec": {
+    "restartPolicy": "Never",
+    "activeDeadlineSeconds": 1050,
+    "terminationGracePeriodSeconds": 15,
+    "enableServiceLinks": false,
+    "automountServiceAccountToken": false,
+    "securityContext": {
+      "runAsNonRoot": true,
+      "runAsUser": 1000,
+      "runAsGroup": 1000,
+      "fsGroup": 1000,
+      "seccompProfile": {
+        "type": "RuntimeDefault"
+      }
+    },
+    "containers": [
+      {
+        "name": "probe",
+        "image": "unused.invalid/qualification",
+        "imagePullPolicy": "Never",
+        "command": [
+          "/bin/sh",
+          "-c",
+          "exec node /app/gateway-history-proof/fixture.mjs 2>/dev/null"
+        ],
+        "securityContext": {
+          "readOnlyRootFilesystem": true,
+          "allowPrivilegeEscalation": false,
+          "capabilities": {
+            "drop": ["ALL"]
+          }
+        },
+        "resources": {
+          "requests": {
+            "cpu": "200m",
+            "memory": "384Mi"
+          },
+          "limits": {
+            "cpu": "2",
+            "memory": "3Gi"
+          }
+        },
+        "volumeMounts": [
+          {
+            "name": "code",
+            "mountPath": "/app/gateway-history-proof",
+            "readOnly": true
+          },
+          {
+            "name": "scope",
+            "mountPath": "/run/gateway-history-scope",
+            "readOnly": true
+          },
+          {
+            "name": "proof",
+            "mountPath": "/proof"
+          },
+          {
+            "name": "tmp",
+            "mountPath": "/tmp"
+          }
+        ]
+      }
+    ],
+    "volumes": [
+      {
+        "name": "code",
+        "configMap": {
+          "name": "gateway-history-code"
+        }
+      },
+      {
+        "name": "scope",
+        "downwardAPI": {
+          "items": [
+            {
+              "path": "namespace",
+              "fieldRef": {
+                "fieldPath": "metadata.namespace"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "name": "proof",
+        "emptyDir": {
+          "medium": "Memory",
+          "sizeLimit": "1Gi"
+        }
+      },
+      {
+        "name": "tmp",
+        "emptyDir": {
+          "medium": "Memory",
+          "sizeLimit": "128Mi"
+        }
+      }
+    ]
+  }
+}

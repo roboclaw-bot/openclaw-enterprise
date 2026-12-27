@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Invoke after the fork runner's published-image verification and occ dev up/check.
+set -euo pipefail
+umask 077
+exec 3>&2 2>/dev/null
+refuse() { echo "Gateway history probe: disposable runner or image check failed." >&3; exit 1; }
+trap 'echo "Gateway history probe: check failed." >&3' ERR
+[[ $# == 0 && ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
+   ${GITHUB_REPOSITORY:-} == roboclaw-bot/openclaw-enterprise && ${GITHUB_ACTOR:-} == roboclaw-bot &&
+   ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/heads/validation/gateway-import-check &&
+   ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 ]] || refuse
+readonly release=433db8334ceb6f1c23b4d0ababe67899fcb76112
+readonly core=8ed97a8df5fed1fa52fe6684302fe71728d0d2fe
+readonly controller=ghcr.io/openclaw/openclaw-enterprise-controller@sha256:c1128b5b703869352842d7204c80ce3363079706a512b6af5051a4a7459a907d
+readonly image=ghcr.io/openclaw/openclaw-enterprise-runtime@sha256:cc86cb57551c4ab3a0c9ac18967950f716af84a6700a5f6a867f53c4b5d163b2
+[[ ${RELEASE_SHA:-} == "$release" && ${OCC_KUBERNETES_RUNTIME_IMAGE:-} == "$image" &&
+   ${OCC_DEVELOPMENT_CONTROLLER_IMAGE:-} == "$controller" &&
+   ${OCC_DEVELOPMENT_CONTROL_PLANE:-} == kubernetes && ${OCC_DEVELOPMENT_COMPUTE_DRIVER:-} == kubernetes &&
+   ${OCC_DEVELOPMENT_SANDBOX_DRIVER:-} == openshell && ${OCC_DEVELOPMENT_CONTAINER_ENGINE:-} == docker &&
+   -z ${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${KUBECONFIG:-}${OCC_DEVELOPMENT_KUBERNETES_CLUSTER:-} ]] || refuse
+state=${RUNNER_TEMP:?}/disposable-state
+repo=${GITHUB_WORKSPACE:?}/release
+[[ ${OCC_DEVELOPMENT_STATE_DIRECTORY:-} == "$state" && $(realpath -e "$state") == "$state" &&
+   $(git -C "$repo" rev-parse HEAD) == "$release" &&
+   $(jq -er .commit "$repo/deploy/runtime/openclaw-source.json") == "$core" ]] || refuse
+for f in .openclaw-development state.json initial-admin-service-key.json kubeconfig; do
+  [[ -O $state/$f && -f $state/$f && ! -L $state/$f && $(stat -c '%a' "$state/$f") == 600 ]] || refuse
+done
+[[ $(<"$state/.openclaw-development") == openclaw-enterprise-development-v3 ]] || refuse
+cluster=$(jq -er --arg dir "$repo" --arg key "$state/initial-admin-service-key.json" '
+  select(.version==3 and .deploymentMode=="k3d" and .computeDriver=="kubernetes" and
+    .sandboxDriver=="openshell" and .containerEngine=="docker" and (.dockerHost=="unix:///var/run/docker.sock" or .dockerHost=="unix:///run/docker.sock") and
+    .apiPort==3000 and .repository==$dir and .keyOwned and .keyPath==$key) |
+  .cluster | select(test("^occ-dev-[a-z0-9]{10}$"))' "$state/state.json") || refuse
+engine() { docker --host unix:///var/run/docker.sock "$@"; }
+[[ $(engine inspect -f '{{.State.Running}}:{{index .Config.Labels "k3d.cluster"}}' "k3d-$cluster-server-0") == "true:$cluster" ]] || refuse
+engine inspect "k3d-$cluster-serverlb" | jq -e --arg c "$cluster" '
+  .[0] | .State.Running and .Config.Labels["k3d.cluster"]==$c and
+  (.NetworkSettings.Ports["30080/tcp"]==[{"HostIp":"127.0.0.1","HostPort":"3000"}])' >/dev/null || refuse
+[[ $(engine image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}:{{index .Config.Labels "org.openclaw.image.revision"}}' "$image") == "$release:$core" ]] || refuse
+# Only this temporary Installation receives its own generated bootstrap key. The
+# child container receives neither the key nor any host service configuration.
+env -i PATH="$PATH" HOME="$RUNNER_TEMP" OCC_URL=http://127.0.0.1:3000 \
+  OCC_SERVICE_KEY_FILE="$state/initial-admin-service-key.json" "$repo/bin/occ" installation get -o json 2>/dev/null |
+  jq -e '[.capabilities.openclaw,.capabilities.agentProvisioning] | all(.executionModes | index("dedicated")!=null)' >/dev/null || refuse
+
+dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
+k=(kubectl --kubeconfig "$state/kubeconfig" --context "k3d-$cluster" --request-timeout=30s)
+api=$("${k[@]}" config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+port=$(engine inspect "k3d-$cluster-serverlb" | jq -er '.[0].NetworkSettings.Ports["6443/tcp"] |
+  select(length==1 and .[0].HostIp=="127.0.0.1") | .[0].HostPort')
+[[ $port =~ ^[0-9]+$ && $api == "https://127.0.0.1:$port" ]] || refuse
+# occ dev up imports the selected platform under a cluster-local digest. Match
+# its image config ID with the published digest before creating anything.
+image_id=$(engine image inspect -f '{{.Id}}' "$image")
+node="k3d-$cluster-server-0"
+local_image=$(engine exec "$node" crictl images -o json | jq -er --arg id "$image_id" '
+  [.images[] | select(.id==$id) | .repoDigests[]? | select(test("@sha256:[0-9a-f]{64}$"))] | sort | first // empty') || refuse
+[[ $local_image =~ ^[a-z0-9._:/-]+@sha256:[0-9a-f]{64}$ ]] || refuse
+[[ $("${k[@]}" get node "$node" -o jsonpath='{.metadata.name}') == "$node" ]] || refuse
+
+ns=$("${k[@]}" create -f - -o jsonpath='{.metadata.name}' <<'JSON'
+{"apiVersion":"v1","kind":"Namespace","metadata":{"generateName":"gateway-history-","labels":{"pod-security.kubernetes.io/enforce":"restricted"}}}
+JSON
+)
+[[ $ns =~ ^gateway-history-[a-z0-9]{5}$ ]] || refuse
+trap '"${k[@]}" delete namespace "$ns" --wait=true --timeout=90s >/dev/null || { echo "Gateway history probe: cleanup failed." >&3; exit 1; }' EXIT
+trap 'exit 1' HUP INT TERM
+in_ns() { "${k[@]}" --namespace "$ns" "$@"; }
+in_ns create -f - >/dev/null <<'JSON'
+{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"deny-network"},"spec":{"podSelector":{},"policyTypes":["Ingress","Egress"]}}
+JSON
+in_ns create configmap gateway-history-code --from-file="$dir/fixture.mjs" --from-file="$dir/history.mjs" >/dev/null
+jq --arg image "$local_image" --arg node "$node" '
+  .spec.containers[0].image=$image | .spec.nodeSelector["kubernetes.io/hostname"]=$node' "$dir/pod.json" |
+  in_ns create -f - >/dev/null
+# Never forward diagnostic output from the CLI, SDK, kubelet or Node.
+# Wait for either terminal phase so an unqualified run retains its reason.
+deadline=$((SECONDS + 1110))
+while (( SECONDS < deadline )); do
+  phase=$(in_ns get pod gateway-history -o jsonpath='{.status.phase}')
+  [[ $phase == Succeeded || $phase == Failed ]] && break
+  sleep 3
+done
+in_ns logs gateway-history --container probe |
+  awk 'BEGIN { split("source archive projection destination readback verified", phases); i=1 }
+    /^gateway-history: unqualified=(sdk|session-inventory|raw-inventory|topology|non-text|artifacts|authority)$/ { print; fflush() }
+    /^gateway-history: not-tested=(unindexed-generations|cold-history|attachments|unseeded-authority|oce-apply)$/ { print; fflush() }
+    $0 == "gateway-history: " phases[i] { print; fflush(); i++ }
+    END { if (i != 7) exit 1 }'
+[[ $phase == Succeeded && $(in_ns get pod gateway-history -o jsonpath='{.status.containerStatuses[0].state.terminated.exitCode}') == 0 ]]
