@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Only the named fork branch on a disposable hosted VM may run these phases.
+set -euo pipefail
+umask 077
+exec 2>/dev/null # Only the fixed phase result is public on failure.
+[[ $# == 1 && ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
+   ${GITHUB_REPOSITORY:-} == roboclaw-bot/openclaw-enterprise && ${GITHUB_ACTOR:-} == roboclaw-bot &&
+   ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/heads/validation/gateway-import-check &&
+   ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 &&
+   ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]*$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[1-9][0-9]*$ &&
+   ${PROOF_START:-} =~ ^[0-9]+$ && -z ${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${KUBECONFIG:-} ]] || exit 2
+case $1 in inputs|images|up|sdk-inputs|sdk-before|sdk-after|manifest-before|manifest-after|attest|equal|older|down) ;; *) exit 2;; esac
+[[ ${OCC_DEVELOPMENT_CONTROL_PLANE:-} == kubernetes && ${OCC_DEVELOPMENT_COMPUTE_DRIVER:-} == kubernetes &&
+   ${OCC_DEVELOPMENT_CONTAINER_ENGINE:-} == docker && ${OCC_DEVELOPMENT_SANDBOX_DRIVER:-} == openshell ]]
+validation=$(realpath -e "${GITHUB_WORKSPACE:?}/validation")
+[[ $(git -C "$validation" rev-parse HEAD) == "$GITHUB_SHA" ]]
+script="$validation/scripts/qualification/gateway-target-version"
+owner="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+export VP_ROOT="${RUNNER_TEMP:?}/version-proof-$owner"
+# Raw archives and bootstrap-derived outputs are never Actions artifacts.
+export VP_RAM="/dev/shm/version-proof-$owner"
+export VP_SRC="$RUNNER_TEMP/version-source-$owner"
+export VP_BEFORE="$RUNNER_TEMP/version-baseline-$owner"
+export OCC_DEVELOPMENT_STATE_DIRECTORY="$VP_ROOT/state"
+export OCC_DEVELOPMENT_CHART_REF="$VP_SRC/deploy/helm/openclaw-enterprise"
+[[ -z ${OCC_KUBERNETES_RUNTIME_IMAGE:-}${OCC_DEVELOPMENT_CONTROLLER_IMAGE:-}${OCC_DEVELOPMENT_KUBERNETES_CLUSTER:-}${OCC_DEVELOPMENT_IMAGE_REGISTRY_CONTAINER:-} ]]
+if [[ $1 == inputs ]]; then
+  [[ $(realpath -e "$RUNNER_TEMP") == "$RUNNER_TEMP" && $(stat -fc '%T' /dev/shm) == tmpfs ]]
+  mkdir -m 700 "$VP_ROOT" "$VP_RAM"
+  printf '%s\n' "$owner" > "$VP_ROOT/owner"
+  printf '%s\n' "$owner" > "$VP_RAM/owner"
+fi
+if [[ $1 == down && ! -e $VP_ROOT && ! -e $VP_RAM ]]; then exit 0; fi
+[[ -d $VP_ROOT && -O $VP_ROOT && $(realpath -e "$VP_ROOT") == "$VP_ROOT" &&
+   $(stat -c %a "$VP_ROOT") == 700 && $(cat "$VP_ROOT/owner") == "$owner" &&
+   -d $VP_RAM && -O $VP_RAM && $(realpath -e "$VP_RAM") == "$VP_RAM" &&
+   $(stat -c %a "$VP_RAM") == 700 && $(cat "$VP_RAM/owner") == "$owner" ]]
+cd "$VP_ROOT"
+if [[ $1 == down ]]; then budget=165; else
+  # Include checkout/tool setup in wall time. Leave settling room in addition to teardown.
+  budget=$((PROOF_START + 1530 - $(date +%s)))
+  if [[ $1 == images && $budget -gt 598 ]]; then budget=598; fi
+fi
+(( budget > 0 )) || { echo 'Target version: job budget exhausted'; exit 1; }
+if timeout --kill-after=2s "${budget}s" node "$script/runner.mjs" "$1"; then
+  printf 'Target version: %s passed\n' "$1"
+else
+  rc=$?; printf 'Target version: %s failed (exit %d)\n' "$1" "$rc"; exit "$rc"
+fi

@@ -1,4 +1,4 @@
-name: Numeric document and document-directory qualification
+name: Shipping Gateway target-version check
 
 on:
   push:
@@ -12,29 +12,25 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      # Publication receipt: openclaw/openclaw-enterprise run 50947169532, attempt 1.
-      RELEASE_SHA: 433db8334ceb6f1c23b4d0ababe67899fcb76112
-      OCC_DEVELOPMENT_CONTROLLER_IMAGE: ghcr.io/openclaw/openclaw-enterprise-controller@sha256:c1128b5b703869352842d7204c80ce3363079706a512b6af5051a4a7459a907d
-      OCC_KUBERNETES_RUNTIME_IMAGE: ghcr.io/openclaw/openclaw-enterprise-runtime@sha256:cc86cb57551c4ab3a0c9ac18967950f716af84a6700a5f6a867f53c4b5d163b2
+      CANDIDATE: a09d1a85386e8373e11a93bb016aad3713b892fc
+      CANDIDATE_TREE: 4d5c06e86bc42f43b2bbcf132c3b94e3e7f55835
+      HELPER_BLOB: 3c1dc9356239f2e175d077821f3e3179a8259a64
+      CHART_TREE: 84d39f586a27ed01e6c70042d20bae2f3a1f846c
+      BASELINE: 9b1d94e1eacfae39df8fc8f9e573520e27f31a72
       OCC_DEVELOPMENT_CONTROL_PLANE: kubernetes
       OCC_DEVELOPMENT_COMPUTE_DRIVER: kubernetes
-      OCC_DEVELOPMENT_CONTAINER_ENGINE: docker
       OCC_DEVELOPMENT_SANDBOX_DRIVER: openshell
-      BEFORE: 5e0beff06ca600d9d90f8277af8953d831afa66c
-      AFTER: 9b1d94e1eacfae39df8fc8f9e573520e27f31a72
+      OCC_DEVELOPMENT_CONTAINER_ENGINE: docker
+      PROOF_PUBLISHED_RUNTIME: ghcr.io/openclaw/openclaw-enterprise-runtime@sha256:cc86cb57551c4ab3a0c9ac18967950f716af84a6700a5f6a867f53c4b5d163b2
     steps:
+      - name: Start job budget
+        run: echo "PROOF_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 16
+          fetch-depth: 0
           path: validation
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: openclaw/openclaw-enterprise
-          ref: ${{ env.RELEASE_SHA }}
-          persist-credentials: false
-          path: release
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24.22.1"
@@ -43,123 +39,38 @@ jobs:
         with:
           go-version-file: validation/go.mod
           cache: false
-      - name: Prepare the release CLI and stack tools
-        id: release_inputs
-        run: |
-          set -euo pipefail
-          test "$(git -C release rev-parse HEAD)" = "$RELEASE_SHA"
-          (cd release && go build -trimpath -o bin/occ ./cmd/occ && bash scripts/ci/setup-tools.sh k3d)
-          echo "OCC_DEVELOPMENT_STATE_DIRECTORY=$RUNNER_TEMP/disposable-state" >> "$GITHUB_ENV"
-      - name: Verify and build the two detached workspace-review CLIs
-        id: prepare
-        run: |
-          set -euo pipefail
-          umask 077
-          test "$(git -C validation rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C validation rev-parse HEAD^2)" = "$AFTER"
-          test "$(git -C validation rev-parse "$AFTER^")" = "$BEFORE"
-          for side in before after; do
-            if [[ $side == before ]]; then rev=$BEFORE; want=862895cd31685d38b9a034688f2679728a579bba; else rev=$AFTER; want=86a6298662657cca41fc38c1725e85f00f84e02c; fi
-            dir="$RUNNER_TEMP/tree-$side"
-            git -C validation worktree add --quiet --detach "$dir" "$rev"
-            test "$(git -C "$dir" rev-parse HEAD)" = "$rev"
-            test "$(git -C "$dir" rev-parse 'HEAD^{tree}')" = "$want"
-            test -z "$(git -C "$dir" status --porcelain)"
-            (cd "$dir" && go build -trimpath -o "$RUNNER_TEMP/$side-occ" ./cmd/occ)
-            echo "Built $side $rev tree=$want"
-          done
-          test "$(git -C "$RUNNER_TEMP/tree-after" rev-parse HEAD:tests/integration/dev-up-openshell-k3d-real.test.mjs)" = 37362d863ed1c84bb66862056eeaf06621e701d7
-      - name: Verify published controller and runtime
-        id: images
-        if: ${{ !cancelled() && steps.release_inputs.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          for image in "$OCC_DEVELOPMENT_CONTROLLER_IMAGE" "$OCC_KUBERNETES_RUNTIME_IMAGE"; do
-            docker pull --quiet "$image"
-            test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$RELEASE_SHA"
-          done
-          core=8ed97a8df5fed1fa52fe6684302fe71728d0d2fe
-          test "$(jq -r .commit release/deploy/runtime/openclaw-source.json)" = "$core"
-          test "$(docker image inspect -f '{{index .Config.Labels "org.openclaw.image.revision"}}' "$OCC_KUBERNETES_RUNTIME_IMAGE")" = "$core"
-          echo "OCI source labels verified for $RELEASE_SHA; runtime core $core"
-          df -h .
-      - name: Start disposable loopback k3d
+      - name: Pin inputs and prepare k3d tools
+        run: bash validation/scripts/qualification/gateway-target-version/run inputs
+      - name: Build candidate CLIs and controller; resolve immutable images
+        run: bash validation/scripts/qualification/gateway-target-version/run images
+      - name: Start and check the standalone OpenShell Installation
         id: cluster
-        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
-        working-directory: release
-        run: |
-          set -euo pipefail
-          umask 077
-          # Load stock k3d networking modules; leave sysctls and security profiles unchanged.
-          sudo modprobe --all iptable_nat iptable_filter iptable_mangle br_netfilter
-          echo 'occ dev up'
-          if ! ./bin/occ dev up >"$RUNNER_TEMP/up.log" 2>&1; then
-            grep -E 'primary_stage=|^.[Oo]cc-dev-(timing|outcome)' "$RUNNER_TEMP/up.log" | cut -c1-150 | tail -14 || true
-            python3 - "$RUNNER_TEMP/up.log" <<'PY'
-          import re, sys
-          from pathlib import Path
-          log = Path(sys.argv[1]).read_text(errors="replace")
-          for line in log.splitlines():
-              if line.startswith("Error:"):
-                  words = line.partition(": ")[2].split()
-                  print("Startup diagnosis:", " ".join(word if re.fullmatch(r"[a-zA-Z_-]{1,22}", word) else "..." for word in words[:28]))
-          for message in ("cannot create", "permission denied", "failed to resolve", "unauthorized", "too many requests", "not found", "network policy", "timed out", "port is already in use", "disk space", "no such file", "could not resolve", "image revision", "refusing unsafe", "context deadline exceeded"):
-              if message in log.lower():
-                  print("Detected:", message)
-          PY
-            exit 1
-          fi
-          grep -E '^(OpenClaw Enterprise development stack is ready|Deployment:|Sandbox Driver:)' "$RUNNER_TEMP/up.log"
-          ./bin/occ dev check >"$RUNNER_TEMP/check.log" 2>&1
-          echo 'occ dev check passed'
-      - name: Verify loopback inventory target and extract the pinned workspace function
-        id: fixture
-        if: ${{ !cancelled() && steps.cluster.outcome == 'success' && steps.prepare.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          umask 077
-          root="$RUNNER_TEMP/private-comparison"; mkdir -m 700 "$root" "$root/home" "$root/bin"
-          runtime=$(docker create --network none "$OCC_KUBERNETES_RUNTIME_IMAGE" node --version)
-          trap 'docker rm -v "$runtime" >/dev/null' EXIT
-          docker cp "$runtime:/app/node_modules/openclaw" "$root/openclaw-package"
-          ln -s "$root/openclaw-package/openclaw.mjs" "$root/bin/openclaw"
-          python3 - "$RUNNER_TEMP" <<'MODULES'
-          import hashlib,sys
-          from pathlib import Path
-          tmp=Path(sys.argv[1])
-          def fixture(tag,name,want):
-              code=(tmp/('tree-'+tag)/'tests/integration/dev-up-openshell-k3d-real.test.mjs').read_text()
-              a=code.index('async function '+name+'('); b=code.index('\n}\n',a)+2; fn=code[a:b]
-              assert hashlib.sha256(fn.encode()).hexdigest()==want
-              return fn
-          work=fixture('after','verifyGatewayWorkspace','6d9563ddafdc1a6a4f60fc241181a72c4cd8aadb2e2169dd57a9b3a815718e24')
-          bindings='import assert from "node:assert/strict";\nimport {createHash,randomUUID} from "node:crypto";\nimport {mkdtemp,mkdir,writeFile} from "node:fs/promises";\nimport {join} from "node:path";\nexport function bind({occ,execute}){\n'
-          (tmp/'review-workspace.mjs').write_text(bindings+work+'\nreturn verifyGatewayWorkspace;\n}\n')
-          MODULES
-          state="$OCC_DEVELOPMENT_STATE_DIRECTORY"
-          [[ $state == "$RUNNER_TEMP/disposable-state" && $(realpath -e "$state") == "$state" ]]
-          key="$state/initial-admin-service-key.json"
-          [[ -O $key && -f $key && ! -L $key && $(stat -c '%a' "$key") == 600 ]]
-          cluster=$(jq -er --arg repo "$GITHUB_WORKSPACE/release" --arg key "$key" 'select(.version==3 and .deploymentMode=="k3d" and .sandboxDriver=="openshell" and .computeDriver=="kubernetes" and .containerEngine=="docker" and .repository==$repo and .apiPort==3000 and .keyOwned and .keyPath==$key) | .cluster | select(test("^occ-dev-[a-z0-9]{10}$"))' "$state/state.json")
-          docker inspect "k3d-$cluster-serverlb" | jq -e --arg c "$cluster" '.[0] | .State.Running and .Config.Labels["k3d.cluster"]==$c and (.NetworkSettings.Ports["30080/tcp"]==[{"HostIp":"127.0.0.1","HostPort":"3000"}])' >/dev/null
-          export OCC_URL=http://127.0.0.1:3000 OCC_SERVICE_KEY_FILE="$key"
-          ns=$("$RUNNER_TEMP/before-occ" namespace list -o json 2>"$root/ns.err" | jq -er 'map(select(.name=="default" and .status=="ready"))|select(length==1)|.[0].id')
-          [[ $ns =~ ^[[:alnum:]_-]+$ ]]
-          printf 'OCC_URL=%s\nOCC_SERVICE_KEY_FILE=%s\nOCC_NAMESPACE=%s\n' "$OCC_URL" "$key" "$ns" >>"$GITHUB_ENV"
-          echo 'Pinned workspace function verified; inventory target ready'
-      - name: Compare numeric metadata and document-named directory on the same archives
-        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          umask 077
-          node validation/scripts/qualification/gateway-document-entry-proof.mjs
-      - name: Stop this stack
-        id: teardown
-        if: always() && env.OCC_DEVELOPMENT_STATE_DIRECTORY != ''
-        working-directory: release
-        run: |
-          set -euo pipefail
-          if test -f "$OCC_DEVELOPMENT_STATE_DIRECTORY/state.json"; then
-            ./bin/occ dev down >"$RUNNER_TEMP/down.log" 2>&1
-            echo 'occ dev down completed'
-          fi
+        run: bash validation/scripts/qualification/gateway-target-version/run up
+      - name: Verify live workloads, inline manifest, migration and stock target
+        id: ready
+        run: bash validation/scripts/qualification/gateway-target-version/run attest
+      - name: Compare feature-absent CLI and equal-version candidate
+        run: bash validation/scripts/qualification/gateway-target-version/run equal
+      - name: Recreate older archive and exercise shipping mismatch
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run older
+      - name: Prepare pinned SDK overlays and one frozen dependency graph
+        id: wire
+        if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run sdk-inputs
+      - name: SDK wire rejection receipts — before
+        if: ${{ !cancelled() && steps.wire.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run sdk-before
+      - name: SDK wire rejection receipts — after
+        if: ${{ !cancelled() && steps.wire.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run sdk-after
+      - name: Offline manifest bytes without registry fallback — before
+        if: ${{ !cancelled() && steps.wire.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run manifest-before
+      - name: Offline manifest bytes without registry fallback — after
+        if: ${{ !cancelled() && steps.wire.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run manifest-after
+      - name: Tear down owned resources and erase private fixtures
+        if: ${{ always() && env.PROOF_START != '' }}
+        timeout-minutes: 3
+        run: bash validation/scripts/qualification/gateway-target-version/run down
