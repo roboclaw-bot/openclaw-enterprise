@@ -31,6 +31,7 @@ import {
 import { stageRuntime, attestRegistryDetach, attestMountedRuntime } from "./runtime-manifest.mjs";
 import { sdkInputs, sdkRun } from "./sdk-wire.mjs";
 import { runCase } from "./cases.mjs";
+import { assertionLocation } from "./shipping-diagnostics.mjs";
 import { launch } from "./launch-diagnostics.mjs";
 import { inspectFailedInitialization } from "./failed-startup.mjs";
 import { upgradeGuard } from "./upgrade-guards.mjs";
@@ -59,17 +60,18 @@ function inputs() {
     assert.equal(git(dir, "rev-parse", "HEAD^{tree}"), tree);
     cleanImageSource(dir);
   }
-  assert.equal(git(src, "rev-parse", "HEAD^"), "605eecef23f0bc878805a1beadb522f21e2e65b7");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1"), "ddd32df8452c3747059ebc31fbe03d06de24ced7");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1^1"), "7c0c1e79b3b6ba40f2e0f92f1352f0608cc91585");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1^2"), "364126c3dab8bb2e9c6ee19877822ae1df2e0722");
-  assert.equal(git(src, "rev-parse", "HEAD^1^1^1^1"), "a09d1a85386e8373e11a93bb016aad3713b892fc");
+  assert.equal(git(src, "rev-parse", "HEAD^"), "9fc973d7de46cd0adf8c01cd3366ee5e69ac580c");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1"), "605eecef23f0bc878805a1beadb522f21e2e65b7");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1^1"), "ddd32df8452c3747059ebc31fbe03d06de24ced7");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1^1^1"), "7c0c1e79b3b6ba40f2e0f92f1352f0608cc91585");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1^1^2"), "364126c3dab8bb2e9c6ee19877822ae1df2e0722");
+  assert.equal(git(src, "rev-parse", "HEAD^1^1^1^1^1"), "a09d1a85386e8373e11a93bb016aad3713b892fc");
   for (const [path, blob] of Object.entries({
     "apps/controller/src/worker.ts": "4c75cfc42f9902c79a36085f4a803943abdc34e8",
     "apps/controller/src/drivers/compute/ownership-failure.ts":
       "b7a1c85a99cecfb760eec9356e44dd9d0af12348",
     "apps/controller/src/drivers/compute/kubernetes/gateway-version.ts":
-      "97d1d6f181d85b09e9442f3cf2b3257e2cf3fe85",
+      "8c0b8c9a6fc8b601a4577499997af1cc1fbf0fe1",
     "apps/controller/src/drivers/compute/kubernetes/gateway-version-image.ts":
       "5015689d166a718d5539b7efc31afb856703c1c4",
     "scripts/ci/k3d-quickstart/loopback-image-registry.ts":
@@ -471,6 +473,8 @@ try {
       throw Error();
   }
 } catch (error) {
+  const site = assertionLocation(error, join(src, "tests/helpers/gateway-import-version.ts"));
+  if (site) console.log("Target version: " + site);
   console.log("Target version: failed at " + stage);
   process.exitCode =
     Number.isInteger(error?.exitCode) && error.exitCode > 0 && error.exitCode <= 255

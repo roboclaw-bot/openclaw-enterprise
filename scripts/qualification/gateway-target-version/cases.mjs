@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { helperDiagnostics, lifecycle } from "./shipping-diagnostics.mjs";
+import { assertionLocation, helperDiagnostics, lifecycle } from "./shipping-diagnostics.mjs";
 import { caseObjects, observedPredicates, workerWindow } from "./worker-evidence.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -328,6 +328,10 @@ function evidence(t, which) {
   }
   return () => {
     const say = (m) => console.log("Shipping " + which + ": " + m);
+    const site = (error) => {
+      const loc = assertionLocation(error, join(src, "tests/helpers/gateway-import-version.ts"));
+      if (loc) say(loc);
+    };
     let h,
       objects,
       strictOK = false,
@@ -335,13 +339,15 @@ function evidence(t, which) {
       details = false;
     try {
       h = capture();
-    } catch {
+    } catch (error) {
+      site(error);
       say("resource-history=unavailable");
     }
     if (h) {
       try {
         for (const marker of lifecycle(h, t.node)) say(marker);
-      } catch {
+      } catch (error) {
+        site(error);
         say("lifecycle=unavailable");
       }
       try {
@@ -354,14 +360,16 @@ function evidence(t, which) {
         ))
           say(marker);
         details = true;
-      } catch {
+      } catch (error) {
+        site(error);
         say("terminal-predicates=unverified");
       }
       try {
         strict(h);
         strictOK = true;
         say("strict-job-and-pod-evidence=verified");
-      } catch {
+      } catch (error) {
+        site(error);
         say("strict-job-and-pod-evidence=not-verified");
       }
     }
@@ -370,7 +378,8 @@ function evidence(t, which) {
       assert.ok(objects);
       const events = worker(objects.id);
       workerOK = events.some((v) => v === "code=GATEWAY_VERSION_CHECKED; outcome=success");
-    } catch {
+    } catch (error) {
+      site(error);
       say("worker-completion=unattributed");
     }
     return { strictOK, workerOK, details };

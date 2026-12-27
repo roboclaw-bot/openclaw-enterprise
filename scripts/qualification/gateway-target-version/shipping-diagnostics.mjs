@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 // Only stack frames in the exact pinned helper are meaningful. Never log a
@@ -62,6 +63,40 @@ const cli = [
   ["archive-version-unrecognized", /backup has no recognized OpenClaw release version/],
   ["archive-staging", /cannot create private backup staging|cannot stage the complete backup/],
 ];
+// Report an exact known assertion site, never the exception message or stack.
+export function assertionLocation(error, helper) {
+  if (error?.code !== "ERR_ASSERTION") return null;
+  const files = [
+    ["shipping-helper", pathToFileURL(helper)],
+    ...[
+      "cases",
+      "worker-evidence",
+      "runner",
+      "context",
+      "runtime-manifest",
+      "shipping-diagnostics",
+    ].map((n) => [n, new URL("./" + n + ".mjs", import.meta.url)]),
+  ];
+  try {
+    for (const frame of String(error.stack ?? "")
+      .slice(-32768)
+      .split("\n")) {
+      if (!/^\s+at /.test(frame) || frame.length > 1500) continue;
+      for (const [tag, url] of files) {
+        const at = frame.lastIndexOf(url.href + ":");
+        if (at < 0 || !/[ (]$/.test(frame.slice(0, at))) continue;
+        const m = /^:(\d{1,4}):(\d{1,4})\)?$/.exec(frame.slice(at + url.href.length));
+        if (!m) continue;
+        const line = Number(m[1]),
+          col = Number(m[2]),
+          text = readFileSync(url, "utf8").split("\n")[line - 1];
+        if (col > 0 && text && col <= text.length + 1 && /\bassert(?:\.|\()/.test(text))
+          return "assertion-site=" + tag + ":" + line + ":" + col;
+      }
+    }
+  } catch {}
+  return "assertion-site=not-captured";
+}
 export function helperDiagnostics(error, helper) {
   const markers = new Set(),
     found = new Set();

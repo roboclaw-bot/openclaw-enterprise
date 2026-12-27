@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      CANDIDATE: 9fc973d7de46cd0adf8c01cd3366ee5e69ac580c
-      CANDIDATE_TREE: b80dcb43477f2532fb9b44af639ef7dc7938cb34
+      CANDIDATE: cc682270357b34fa1374b0417ba3c86fcdaa990f
+      CANDIDATE_TREE: 17c614951ba2bd09fa97a10efb1d635aba25c46d
       HELPER_BLOB: 3c1dc9356239f2e175d077821f3e3179a8259a64
       CHART_TREE: 84d39f586a27ed01e6c70042d20bae2f3a1f846c
       OCC_DEVELOPMENT_CONTROL_PLANE: kubernetes
