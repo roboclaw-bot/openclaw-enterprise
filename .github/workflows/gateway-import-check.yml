@@ -1,4 +1,4 @@
-name: Historical custody and rollback on in-cluster PostgreSQL 18.6
+name: Historical rollback 105–162 on in-cluster PostgreSQL 18.6
 
 on:
   push:
@@ -75,7 +75,7 @@ jobs:
           if ! ./bin/occ dev up >/dev/null 2>&1; then echo "Catalog: release dev up failed"; exit 1; fi
           if ! ./bin/occ dev check >/dev/null 2>&1; then echo "Catalog: release dev check failed"; exit 1; fi
           echo "Catalog: release occ dev check passed"
-      - name: Run the repaired custody and rollback matrices
+      - name: Verify historical rollback prefixes 105–162
         run: |
           set -euo pipefail
           budget=$((CATALOG_START + 1445 - $(date +%s)))

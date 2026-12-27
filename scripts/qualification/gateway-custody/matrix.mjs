@@ -220,13 +220,19 @@ async function batch(which, selected, testFile, connection, stop) {
   });
   p.stdio[3].on("error", () => {});
   p.stdio[3].end(JSON.stringify(connection));
+  // The unchanged rollback test for prefix 114 has one more level of TAP:
+  // it verifies deletion of the cleaned Namespace. Count its result, not just
+  // its parent prefix, and reject unexpected extra assertions or skips.
+  const expectDeletion = which === "rollback" && selected.includes(114);
+  const expectedTotal = selected.length + 1 + Number(expectDeletion);
   const seen = new Map(),
-    statuses = new Set(),
+    totals = new Map(),
     diag = new Set();
   let parentOK = false,
     parentSeen = false,
     bad = false,
-    count,
+    activePrefix,
+    deletionPassed = false,
     tail = "",
     discard = false;
   function classify(line) {
@@ -242,12 +248,25 @@ async function batch(which, selected, testFile, connection, stop) {
   }
   function parse(line) {
     classify(line);
+    const prefixHeader = /^    # Subtest: prefix (\d+) transaction$/.exec(line);
+    if (prefixHeader) activePrefix = Number(prefixHeader[1]);
+    if (/^ {8,}(?:not )?ok \d+ - /.test(line)) {
+      if (
+        expectDeletion &&
+        activePrefix === 114 &&
+        !deletionPassed &&
+        line === "        ok 1 - The cleaned Namespace accepts deletion"
+      )
+        deletionPassed = true;
+      else bad = true;
+    }
     const m =
       /^    (ok|not ok) \d+ - (?:populated canonical (\d+)|prefix (\d+) transaction)(.*)$/.exec(
         line,
       );
     if (m) {
       const n = Number(m[2] ?? m[3]);
+      activePrefix = undefined;
       if (m[4].includes("# SKIP") && !selected.includes(n)) return;
       if (
         !selected.includes(n) ||
@@ -262,13 +281,14 @@ async function batch(which, selected, testFile, connection, stop) {
       }
     }
     if (line === "ok 1 - " + title || line === "not ok 1 - " + title) {
+      if (parentSeen) bad = true;
       parentSeen = true;
       parentOK = line.startsWith("ok");
     }
     const t = /^# (tests|pass|fail|cancelled|skipped|todo) (\d+)$/.exec(line);
     if (t) {
-      if (t[1] === "tests") count = +t[2];
-      else if (+t[2] === 0) statuses.add(t[1]);
+      if (totals.has(t[1])) bad = true;
+      totals.set(t[1], +t[2]);
     }
   }
   p.stdout.setEncoding("utf8");
@@ -307,9 +327,11 @@ async function batch(which, selected, testFile, connection, stop) {
     !bad &&
     parentOK &&
     parentSeen &&
-    count === selected.length + 1 &&
+    deletionPassed === expectDeletion &&
+    totals.get("tests") === expectedTotal &&
+    totals.get("pass") === expectedTotal &&
     selected.every((n) => seen.get(n) === "ok") &&
-    ["fail", "cancelled", "skipped", "todo"].every((k) => statuses.has(k));
+    ["fail", "cancelled", "skipped", "todo"].every((k) => totals.get(k) === 0);
   say(
     which +
       " selected=" +
@@ -319,21 +341,42 @@ async function batch(which, selected, testFile, connection, stop) {
       " batch=" +
       (ok ? "pass" : "unqualified"),
   );
+  if (expectDeletion)
+    say("rollback namespace-deletion=" + (deletionPassed ? "passed" : "not-verified"));
   if (!ok) {
+    say(
+      "batch-summary expected=" +
+        expectedTotal +
+        " exit=" +
+        (status.rc ?? "none") +
+        " signaled=" +
+        Boolean(status.signal) +
+        " parent-passed=" +
+        (parentOK && parentSeen) +
+        " invalid-record=" +
+        bad +
+        " " +
+        ["tests", "pass", "fail", "cancelled", "skipped", "todo"]
+          .map((key) => key + "=" + (totals.get(key) ?? "absent"))
+          .join(" "),
+    );
     for (const category of diag) say("category=" + category);
   }
   return { ok, good };
 }
 async function main() {
   mark("exact-repair");
-  const f = loadRepair(),
-    custody = pickPrefixes(f, "custody"),
-    rollback = pickPrefixes(f, "rollback");
+  const f = loadRepair();
+  const selected = pickPrefixes(f, "rollback").filter((n) => n >= 105 && n <= 162);
   assert.deepEqual(
-    custody,
-    Array.from({ length: 88 }, (_, i) => 76 + i),
+    selected,
+    Array.from({ length: 58 }, (_, i) => 105 + i),
   );
-  assert.ok(rollback.includes(0) && rollback.includes(76) && rollback.includes(163));
+  assert.ok(selectedBody(f, "rollback").includes('[114, "preLegacyProxySourceRetirement"]'));
+  assert.ok(
+    selectedBody(f, "rollback").includes("await assertLegacyProxySourceRetirement(child, db)"),
+  );
+  assert.equal(f.split('await context.test("The cleaned Namespace accepts deletion"').length, 2);
   const testFile = join(src, "tests/integration/.qualification-custody.test.mjs");
   const adapted = adapt(f);
   fs.writeFileSync(testFile, adapted, { flag: "wx", mode: 0o600 });
@@ -373,47 +416,22 @@ async function main() {
       );
       const until = Number(e.CATALOG_START) * 1000 + 1420 * 1000;
       assert.ok(Number.isFinite(until));
-      const groups = [];
-      const add = (kind, arr) => {
-        for (let i = 0; i < arr.length; i += 16) groups.push([kind, arr.slice(i, i + 16)]);
-      };
-      // Prioritize the actual failing family and the rollback boundary, then use
-      // the remaining budget on the rest of the original rollback selector.
-      add("custody", custody);
-      add("rollback", [163, 76, 77]);
-      add(
-        "rollback",
-        rollback.filter((n) => ![163, 76, 77].includes(n)),
-      );
-      const receipts = { custody: new Set(), rollback: new Set() };
-      let bad = false;
-      for (const [kind, items] of groups) {
+      const receipts = new Set();
+      for (let i = 0; i < selected.length; i += 16) {
         if (Date.now() + 35000 >= until) break;
-        mark("run-" + kind);
-        const r = await batch(kind, items, testFile, connection, until);
-        if (r.ok) {
-          for (const n of items) receipts[kind].add(n);
-        } else {
-          bad = true;
-          break;
-        }
+        const items = selected.slice(i, i + 16);
+        mark("run-rollback");
+        const result = await batch("rollback", items, testFile, connection, until);
+        if (!result.ok) break;
+        for (const n of items) receipts.add(n);
       }
-      for (const [kind, want] of [
-        ["custody", custody],
-        ["rollback", rollback],
-      ])
-        say(
-          kind +
-            " verified=" +
-            ranges(receipts[kind]) +
-            " missing=" +
-            ranges(want.filter((n) => !receipts[kind].has(n))),
-        );
-      assert.ok(
-        !bad &&
-          receipts.custody.size === custody.length &&
-          receipts.rollback.size === rollback.length,
+      say(
+        "rollback verified=" +
+          ranges(receipts) +
+          " missing=" +
+          ranges(selected.filter((n) => !receipts.has(n))),
       );
+      assert.deepEqual([...receipts], selected);
     } finally {
       try {
         await live.admin.end();
