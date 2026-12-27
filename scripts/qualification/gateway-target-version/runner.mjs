@@ -8,9 +8,7 @@ import {
   root,
   ram,
   src,
-  before,
   candidate,
-  baseline,
   checkout,
   owner,
   state,
@@ -51,10 +49,7 @@ function cleanImageSource(dir) {
 }
 function inputs() {
   mark("checkout");
-  for (const [dir, rev, tree] of [
-    [src, candidate, env.CANDIDATE_TREE],
-    [before, baseline, "86a6298662657cca41fc38c1725e85f00f84e02c"],
-  ]) {
+  for (const [dir, rev, tree] of [[src, candidate, env.CANDIDATE_TREE]]) {
     assert.match(rev, /^[a-f0-9]{40}$/);
     assert.match(tree, /^[a-f0-9]{40}$/);
     assert.ok(!fs.existsSync(dir));
@@ -101,10 +96,7 @@ function inputs() {
   quiet("bash", ["scripts/ci/setup-tools.sh", "k3d"], { cwd: src });
 }
 async function images() {
-  for (const [dir, file, rev] of [
-    [src, occ, candidate],
-    [before, join(root, "before-occ"), baseline],
-  ]) {
+  for (const [dir, file, rev] of [[src, occ, candidate]]) {
     mark("build-cli");
     quiet("go", ["build", "-buildvcs=true", "-trimpath", "-o", file, "./cmd/occ"], { cwd: dir });
     const stamp = exec("go", ["version", "-m", file]);

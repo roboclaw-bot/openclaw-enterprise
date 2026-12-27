@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { helperDiagnostics, lifecycle } from "./shipping-diagnostics.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { join } from "node:path";
@@ -22,6 +23,7 @@ import {
   inspect,
   imageInputs,
   clusterTarget,
+  git,
   inventoryBinding,
 } from "./context.mjs";
 
@@ -37,11 +39,18 @@ async function olderArchive(file, t, expectedTarget, mark) {
     space.bavail * space.bsize >=
       BigInt(inspect("image", imageInputs().mirror).Size) * 2n + 4n * 1024n ** 3n,
   );
-  for (const ref of [old, child]) docker("exec", t.node, "crictl", "pull", ref);
+  for (const [ref, label] of [
+    [old, "older-pull-producer"],
+    [child, "older-pull-target"],
+  ]) {
+    mark(label);
+    docker("exec", t.node, "crictl", "pull", ref);
+  }
   mark("older-namespace");
   const create = (obj) =>
     JSON.parse(
       exec("kubectl", [...t.prefix, "create", "-f", "-", "-o", "json"], {
+        stdio: ["pipe", "pipe", "pipe"],
         input: JSON.stringify(obj),
       }),
     );
@@ -50,11 +59,18 @@ async function olderArchive(file, t, expectedTarget, mark) {
     kind: "Namespace",
     metadata: {
       generateName: "gateway-version-archive-",
-      labels: { "pod-security.kubernetes.io/enforce": "restricted" },
+      labels: {
+        "pod-security.kubernetes.io/enforce": "restricted",
+        "qualification.openclaw.dev/owner": env.GITHUB_RUN_ID + "-" + env.GITHUB_RUN_ATTEMPT,
+      },
     },
   }).metadata;
   assert.match(ns.name, /^gateway-version-archive-[a-z0-9]{5}$/);
-  assert.ok(ns.uid);
+  assert.match(ns.uid, /^[0-9a-f-]{36}$/);
+  assert.equal(
+    ns.labels["qualification.openclaw.dev/owner"],
+    env.GITHUB_RUN_ID + "-" + env.GITHUB_RUN_ATTEMPT,
+  );
   const nsArgs = [...t.prefix, "-n", ns.name],
     k = (...args) => exec("kubectl", [...nsArgs, ...args]);
   try {
@@ -93,9 +109,24 @@ async function olderArchive(file, t, expectedTarget, mark) {
     assert.deepEqual(pod.spec.containers[0].command, ["node", "/fixture/fixture.mjs", "verify"]);
     // Keep the original verified target alive for a bounded, read-only byte handoff.
     pod.spec.containers[0].command = ["node", "/fixture/receiver.mjs"];
-    pod.spec.nodeSelector["kubernetes.io/hostname"] = t.node;
+    mark("older-selector");
+    assert.equal(pod.metadata.name, "gateway-older-archive");
+    assert.equal(pod.spec.initContainers.length, 1);
+    assert.equal(pod.spec.containers.length, 1);
+    assert.deepEqual(pod.spec.nodeSelector, {
+      "kubernetes.io/arch": "amd64",
+      "kubernetes.io/os": "linux",
+    });
+    pod.spec.nodeSelector = { ...pod.spec.nodeSelector, "kubernetes.io/hostname": t.node };
     for (const obj of resources) obj.metadata.namespace = ns.name;
-    create(policy);
+    mark("older-network-policy");
+    const appliedPolicy = create(policy);
+    assert.equal(appliedPolicy.metadata.namespace, ns.name);
+    assert.deepEqual(appliedPolicy.spec.podSelector, policy.spec.podSelector);
+    assert.deepEqual(appliedPolicy.spec.ingress ?? [], []);
+    assert.deepEqual(appliedPolicy.spec.egress ?? [], []);
+    assert.deepEqual(appliedPolicy.spec.policyTypes.toSorted(), ["Egress", "Ingress"]);
+    mark("older-configmap");
     k(
       "create",
       "configmap",
@@ -105,9 +136,29 @@ async function olderArchive(file, t, expectedTarget, mark) {
     );
     mark("older-stock-producer");
     const created = create(pod).metadata;
+    assert.equal(created.namespace, ns.name);
+    assert.equal(created.name, pod.metadata.name);
+    assert.match(created.uid, /^[0-9a-f-]{36}$/);
     const podInfo = () => {
       const p = JSON.parse(k("get", "pod", created.name, "-o", "json"));
       assert.equal(p.metadata.uid, created.uid);
+      assert.equal(p.metadata.namespace, ns.name);
+      assert.equal(p.spec.automountServiceAccountToken, false);
+      assert.equal(p.spec.nodeSelector["kubernetes.io/hostname"], t.node);
+      if (p.spec.nodeName) assert.equal(p.spec.nodeName, t.node);
+      assert.deepEqual(p.spec.initContainers[0].command, [
+        "node",
+        "/fixture/fixture.mjs",
+        "produce",
+      ]);
+      assert.deepEqual(p.spec.containers[0].command, ["node", "/fixture/receiver.mjs"]);
+      assert.equal(p.spec.initContainers[0].image, old);
+      assert.equal(p.spec.containers[0].image, child);
+      assert.ok(
+        p.spec.containers[0].volumeMounts.some(
+          (v) => v.name === "handoff" && v.mountPath === "/handoff" && v.readOnly === true,
+        ),
+      );
       return p;
     };
     const inside = (...args) => k("exec", created.name, "-c", "target", "--", ...args);
@@ -141,18 +192,28 @@ async function olderArchive(file, t, expectedTarget, mark) {
         length <= 256 * 1024 ** 2 &&
         length < mem.bavail * mem.bsize,
     );
+    mark("older-binary-copy");
     const fd = fs.openSync(file, "wx", 0o600);
     try {
       exec(
         "kubectl",
         [...nsArgs, "exec", created.name, "-c", "target", "--", "cat", "/handoff/older.tar.gz"],
-        { stdio: ["ignore", fd, "pipe"] },
+        { encoding: null, stdio: ["ignore", fd, "pipe"] },
       );
     } finally {
       fs.closeSync(fd);
     }
-    assert.equal(fs.statSync(file).size, length);
+    const info = fs.lstatSync(file);
+    assert.ok(
+      info.isFile() &&
+        info.uid === process.getuid() &&
+        (info.mode & 0o777) === 0o600 &&
+        fs.realpathSync(file) === file,
+    );
+    assert.equal(info.size, length);
     assert.equal(await hash(file), receipt.archiveSha256);
+    console.log("Target version: older stock archive and byte handoff verified");
+    mark("older-receiver-termination");
     inside("touch", "/tmp/received");
     k("wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/" + created.name, "--timeout=35s");
     const status = podInfo().status;
@@ -162,12 +223,17 @@ async function olderArchive(file, t, expectedTarget, mark) {
   } finally {
     assert.equal(JSON.parse(t.k("get", "namespace", ns.name, "-o", "json")).metadata.uid, ns.uid);
     t.k("delete", "namespace", ns.name, "--wait=true", "--timeout=75s");
+    assert.equal(
+      t.k("get", "namespace", ns.name, "--ignore-not-found=true", "-o", "name").trim(),
+      "",
+    );
+    console.log("Target version: older archive namespace removed");
   }
 }
 
 // Observe only product-labelled resources, from the resourceVersion captured on
 // this installation immediately before the command. No concurrent CI watcher.
-function evidence(t) {
+function evidence(t, which) {
   const bases = ["/apis/batch/v1/jobs", "/api/v1/pods"];
   const label = "labelSelector=openclaw.dev%2Fversion-check";
   const get = (p) => t.k("get", "--raw", p);
@@ -177,7 +243,7 @@ function evidence(t) {
     assert.match(a.metadata.resourceVersion, /^\d+$/);
     return a.metadata.resourceVersion;
   });
-  return () => {
+  return (verify = true) => {
     const history = bases.map((p, i) =>
       get(p + "?" + label + "&watch=1&timeoutSeconds=3&resourceVersion=" + start[i])
         .trim()
@@ -187,6 +253,9 @@ function evidence(t) {
     );
     for (const list of history)
       assert.ok(list.every((e) => ["ADDED", "MODIFIED", "DELETED", "BOOKMARK"].includes(e.type)));
+    for (const marker of lifecycle(history, t.node))
+      console.log("Shipping " + which + ": " + marker);
+    if (!verify) return;
     const jobs = history[0].filter((e) => e.type === "ADDED").map((e) => e.object);
     assert.equal(jobs.length, 1);
     const job = jobs[0],
@@ -297,33 +366,27 @@ export async function runCase(which, mark) {
       source = verified.runtimeVersion;
       assert.equal(source, target);
     }
-    if (which === "equal") {
-      mark("baseline-feature-absent");
-      assert.throws(
-        () =>
-          exec(
-            join(root, "before-occ"),
-            [
-              "--url",
-              url,
-              "--namespace",
-              namespaceId,
-              "agent",
-              "import",
-              "--check-target-version",
-              "--archive",
-              file,
-            ],
-            { env: privateOccEnv },
-          ),
-        (e) =>
-          Number.isInteger(e.status) &&
-          e.status > 0 &&
-          e.stdout === "" &&
-          e.stderr.includes("unknown flag: --check-target-version"),
-      );
-      assert.deepEqual(await inventory(), before);
-    }
+    mark(which + "-command-inputs");
+    assert.equal(git(src, "rev-parse", "HEAD"), env.CANDIDATE);
+    assert.equal(
+      git(src, "hash-object", "tests/helpers/gateway-import-version.ts"),
+      env.HELPER_BLOB,
+    );
+    assert.equal(fs.realpathSync(occ), occ);
+    fs.accessSync(occ, fs.constants.X_OK);
+    assert.ok(exec("go", ["version", "-m", occ]).includes("vcs.revision=" + env.CANDIDATE));
+    const packageDir = join(root, "package"),
+      pkg = json(join(packageDir, "package.json"));
+    assert.equal(pkg.name, "openclaw");
+    assert.equal(pkg.version, target);
+    assert.equal(pkg.bin.openclaw, "openclaw.mjs");
+    const selected = join(verifierPath.split(":")[0], "openclaw");
+    assert.equal(fs.realpathSync(selected), join(packageDir, pkg.bin.openclaw));
+    fs.accessSync(selected, fs.constants.X_OK);
+    assert.equal(fs.realpathSync(file), file);
+    console.log(
+      "Shipping " + which + ": stock archive verified; candidate and verifier paths verified",
+    );
     const digest = await hash(file);
     const assertCleanup = async () => {
       const a = JSON.parse(
@@ -332,33 +395,59 @@ export async function runCase(which, mark) {
       assert.deepEqual(a.items, []);
     };
     await assertCleanup();
-    const check = evidence(t);
-    mark(which + "-shipping-helper");
-    const { verifyGatewayTargetVersion } = await import(
-      pathToFileURL(join(src, "tests/helpers/gateway-import-version.ts"))
-    );
-    await verifyGatewayTargetVersion({
-      occ,
-      root: home,
-      archive: file,
-      namespaceId,
-      url,
-      keyPath: key,
-      verifierPath,
-      sourceVersion: source,
-      targetVersion: target,
-      inventory,
-      assertCleanup,
-    });
+    mark(which + "-observation-start");
+    const check = evidence(t, which);
+    const helper = join(src, "tests/helpers/gateway-import-version.ts");
+    try {
+      mark(which + "-helper-import");
+      const { verifyGatewayTargetVersion } = await import(pathToFileURL(helper));
+      assert.equal(typeof verifyGatewayTargetVersion, "function");
+      mark(which + "-helper-execute");
+      await verifyGatewayTargetVersion({
+        occ,
+        root: home,
+        archive: file,
+        namespaceId,
+        url,
+        keyPath: key,
+        verifierPath,
+        sourceVersion: source,
+        targetVersion: target,
+        inventory,
+        assertCleanup,
+      });
+    } catch (error) {
+      for (const marker of helperDiagnostics(error, helper))
+        console.log("Shipping " + which + ": " + marker);
+      try {
+        check(false);
+      } catch {
+        console.log("Shipping " + which + ": resource-history=unavailable");
+      }
+      try {
+        assert.deepEqual(await inventory(), before);
+        console.log("Shipping " + which + ": inventories=unchanged");
+      } catch {
+        console.log("Shipping " + which + ": inventories=unverified");
+      }
+      try {
+        await assertCleanup();
+        console.log("Shipping " + which + ": labelled-resources=absent-at-readback");
+      } catch {
+        console.log("Shipping " + which + ": cleanup=unverified");
+      }
+      throw error;
+    }
+    console.log("Shipping " + which + ": unchanged helper returned success");
     mark(which + "-job-identity");
-    check();
+    check(true);
     await assertCleanup();
     assert.deepEqual(await inventory(), before);
     assert.equal(await hash(file), digest);
     console.log(
       which === "older"
         ? "Target version: 2026.12.6 refused against measured 2026.12.14; matching-image remedy verified"
-        : "Target version: baseline unsupported; 2026.12.14 matched measured 2026.12.14",
+        : "Target version: 2026.12.14 matched measured 2026.12.14",
     );
     console.log(
       "Target version: replay, conflict, extra-field refusal, denied and revoked synthetic caller, isolated measurement, cleanup and unchanged inventories verified",

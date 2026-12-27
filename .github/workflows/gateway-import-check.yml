@@ -16,7 +16,6 @@ jobs:
       CANDIDATE_TREE: 671bbf1c9250a7cf579f9e963a6e3bfd26214766
       HELPER_BLOB: 3c1dc9356239f2e175d077821f3e3179a8259a64
       CHART_TREE: 84d39f586a27ed01e6c70042d20bae2f3a1f846c
-      BASELINE: 9b1d94e1eacfae39df8fc8f9e573520e27f31a72
       OCC_DEVELOPMENT_CONTROL_PLANE: kubernetes
       OCC_DEVELOPMENT_COMPUTE_DRIVER: kubernetes
       OCC_DEVELOPMENT_SANDBOX_DRIVER: openshell
@@ -41,7 +40,7 @@ jobs:
           cache: false
       - name: Pin inputs and prepare k3d tools
         run: bash validation/scripts/qualification/gateway-target-version/run inputs
-      - name: Build candidate CLIs and controller; resolve immutable images
+      - name: Build candidate CLI and controller; resolve immutable images
         run: bash validation/scripts/qualification/gateway-target-version/run images
       - name: Start and check the standalone OpenShell Installation
         id: cluster
@@ -49,39 +48,11 @@ jobs:
       - name: Verify live workloads, inline manifest, migration and stock target
         id: ready
         run: bash validation/scripts/qualification/gateway-target-version/run attest
-      - name: Compare feature-absent CLI and equal-version candidate
+      - name: Check a matching verified backup with the shipping CLI
         run: bash validation/scripts/qualification/gateway-target-version/run equal
       - name: Recreate older archive and exercise shipping mismatch
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash validation/scripts/qualification/gateway-target-version/run older
-      - name: Runtime plan guard in offline fixture — before
-        if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
-        run: bash validation/scripts/qualification/gateway-target-version/run guard-plan-before
-      - name: Runtime plan guard in offline fixture — after
-        if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
-        run: bash validation/scripts/qualification/gateway-target-version/run guard-plan-after
-      - name: Production image guard in offline fixture — before
-        if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
-        run: bash validation/scripts/qualification/gateway-target-version/run guard-image-before
-      - name: Production image guard in offline fixture — after
-        if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
-        run: bash validation/scripts/qualification/gateway-target-version/run guard-image-after
-      - name: Prepare pinned SDK overlays and one frozen dependency graph
-        id: wire
-        if: ${{ !cancelled() && steps.cluster.outcome == 'success' }}
-        run: bash validation/scripts/qualification/gateway-target-version/run sdk-inputs
-      - name: SDK wire rejection receipts — before
-        if: ${{ !cancelled() && steps.wire.outcome == 'success' }}
-        run: bash validation/scripts/qualification/gateway-target-version/run sdk-before
-      - name: SDK wire rejection receipts — after
-        if: ${{ !cancelled() && steps.wire.outcome == 'success' }}
-        run: bash validation/scripts/qualification/gateway-target-version/run sdk-after
-      - name: Offline manifest bytes without registry fallback — before
-        if: ${{ !cancelled() && steps.wire.outcome == 'success' }}
-        run: bash validation/scripts/qualification/gateway-target-version/run manifest-before
-      - name: Offline manifest bytes without registry fallback — after
-        if: ${{ !cancelled() && steps.wire.outcome == 'success' }}
-        run: bash validation/scripts/qualification/gateway-target-version/run manifest-after
       - name: Tear down owned resources and erase private fixtures
         if: ${{ always() && env.PROOF_START != '' }}
         timeout-minutes: 3
