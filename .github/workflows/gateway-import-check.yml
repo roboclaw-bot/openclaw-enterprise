@@ -1,4 +1,4 @@
-name: Gateway review repairs on disposable OpenShell
+name: Gateway Harness, Source receipt and local document metadata qualification
 
 on:
   push:
@@ -20,10 +20,10 @@ jobs:
       OCC_DEVELOPMENT_COMPUTE_DRIVER: kubernetes
       OCC_DEVELOPMENT_CONTAINER_ENGINE: docker
       OCC_DEVELOPMENT_SANDBOX_DRIVER: openshell
-      BEFORE4: 0708a311d1ea7ac0593c0e62038c72867faea7e7
-      AFTER4: a7dd856fa61816702c64ab0d8b7ecb9e01d63ca0
-      BEFORE5: d915663b853157e118ad645b8bdcf0830a1af832
-      AFTER5: a3a8979de0ea1c6eff2a9ae815d7e468ef99d643
+      BEFORE4: a7dd856fa61816702c64ab0d8b7ecb9e01d63ca0
+      AFTER4: 647260192d29fd34778152c2281eaa80fc27026c
+      BEFORE5: a3a8979de0ea1c6eff2a9ae815d7e468ef99d643
+      AFTER5: 5e0beff06ca600d9d90f8277af8953d831afa66c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -52,62 +52,86 @@ jobs:
           test "$(git -C release rev-parse HEAD)" = "$RELEASE_SHA"
           (cd release && go build -trimpath -o bin/occ ./cmd/occ && bash scripts/ci/setup-tools.sh k3d)
           echo "OCC_DEVELOPMENT_STATE_DIRECTORY=$RUNNER_TEMP/disposable-state" >> "$GITHUB_ENV"
-      - name: Verify four exact revisions and the pinned model test overlay
+      - name: Build immutable CLI pairs and pin the offline receipt test
         id: prepare
         run: |
           set -euo pipefail
           umask 077
           test "$(git -C validation rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C validation rev-parse HEAD^1)" = 61644faed1ecef3b94cf64823d872b153faee76e
-          test "$(git -C validation rev-parse HEAD^1^2)" = "$AFTER5"
-          test "$(git -C validation rev-parse "$AFTER4^1")" = 871134fb4eb44f16c918aebca3216d2772531f63
-          test "$(git -C validation rev-parse "$AFTER5^1")" = ec3f2b94c7da1a42ca5fff7d48025cfcbcf4ada0
+          test "$(git -C validation rev-parse HEAD^2)" = "$AFTER5"
+          test "$(git -C validation rev-parse "$AFTER4^")" = "$BEFORE4"
+          test "$(git -C validation rev-parse "$AFTER5^1")" = "$BEFORE5"
           test "$(git -C validation rev-parse "$AFTER5^2")" = "$AFTER4"
-          for n in 4 5; do
-            for side in before after; do
-              tag="$side$n"; var="${side^^}$n"; rev="${!var}"; dir="$RUNNER_TEMP/tree-$tag"
-              git -C validation worktree add --quiet --detach "$dir" "$rev"
-              test "$(git -C "$dir" rev-parse HEAD)" = "$rev"
-              case "$tag" in
-                before4) wanted=0933188ada75f1cf6d012aad801a269a9f55ddb8 ;;
-                after4) wanted=191ecb7c74d4c10b24002a47de240193207912e7 ;;
-                before5) wanted=b1f50bf09b5e261bad88ed7f5ddff5956b50c6b5 ;;
-                after5) wanted=54f12c9f16cd897bb1488515578e1c99671f296d ;;
-              esac
-              test "$(git -C "$dir" rev-parse 'HEAD^{tree}')" = "$wanted"
-              test -z "$(git -C "$dir" status --porcelain)"
-              if [[ $n == 5 ]]; then (cd "$dir" && go build -trimpath -o "$RUNNER_TEMP/$tag-occ" ./cmd/occ); fi
-              echo "Verified $tag $rev tree=$wanted"
-            done
+          for pair in "before4:$BEFORE4" "after4:$AFTER4" "before5:$BEFORE5" "after5:$AFTER5"; do
+            tag=${pair%%:*}; rev=${pair#*:}; dir="$RUNNER_TEMP/tree-$tag"
+            git -C validation worktree add --quiet --detach "$dir" "$rev"
+            test "$(git -C "$dir" rev-parse HEAD)" = "$rev"
+            case "$tag" in
+              before4) want=191ecb7c74d4c10b24002a47de240193207912e7 ;;
+              after4) want=e4202805e1cd89e9ac09c15c855a06eea83737c4 ;;
+              before5) want=54f12c9f16cd897bb1488515578e1c99671f296d ;;
+              after5) want=862895cd31685d38b9a034688f2679728a579bba ;;
+            esac
+            test "$(git -C "$dir" rev-parse 'HEAD^{tree}')" = "$want"
+            test -z "$(git -C "$dir" status --porcelain)"
+            (cd "$dir" && go build -trimpath -o "$RUNNER_TEMP/$tag-occ" ./cmd/occ)
+            echo "Built $tag $rev tree=$want"
           done
-          g=internal/occcli/agent_import_test.go
-          new="$RUNNER_TEMP/tree-after4"; old="$RUNNER_TEMP/tree-before4"
-          blob=4590fd639d61221f146ff5568c4ed95b0075be3c
-          test "$(git -C "$new" rev-parse HEAD:$g)" = "$blob"
+          g=internal/occcli/agent_import_source_test.go
+          new="$RUNNER_TEMP/tree-after5"; old="$RUNNER_TEMP/tree-before5"
+          test "$(git -C "$new" rev-parse HEAD:$g)" = cdd4fb93036f1e8cdf462a9a18c0633ff18612d2
           cp -- "$new/$g" "$old/$g"
-          test "$(git -C "$old" hash-object "$g")" = "$blob"
-          cmp -s "$new/$g" "$old/$g"; git -C "$old" diff --quiet -- . ":!$g"
+          cmp -s "$new/$g" "$old/$g"
+          test "$(git -C "$old" hash-object "$g")" = cdd4fb93036f1e8cdf462a9a18c0633ff18612d2
+          test "$(git -C "$old" diff --name-only)" = "$g"
           test -z "$(git -C "$old" ls-files --others --exclude-standard)"
-          test "$(git -C "$RUNNER_TEMP/tree-after5" rev-parse HEAD:tests/helpers/gateway-import-source.mjs)" = f683fbb11c2a3c67272f3fd7c9fb1887f30bf4e0
-          echo 'Verified exact release inputs and candidate test overlays'
-      - name: Go model — before4
+          echo 'Before5 overlay: candidate offline receipt test only'
+      - name: Offline receipt decision — before5
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           set -euo pipefail
           umask 077
-          cd "$RUNNER_TEMP/tree-before4"
+          tag=before5
+          cd "$RUNNER_TEMP/tree-$tag"
           rc=0
-          TMPDIR="$RUNNER_TEMP" go test -json -count=1 -run '^TestGatewaySettingsModelReferences$' ./internal/occcli >"$RUNNER_TEMP/before4-model.jsonl" 2>&1 || rc=$?
-          python3 "$GITHUB_WORKSPACE/validation/scripts/qualification/gateway-review-go.py" before4 model "$rc" "$RUNNER_TEMP/before4-model.jsonl"
-      - name: Go model — after4
+          TMPDIR="$RUNNER_TEMP" go test -v -count=1 -run '^TestGatewayImportSourceReceipt$' ./internal/occcli >"$RUNNER_TEMP/$tag-receipt.log" 2>&1 || rc=$?
+          python3 - "$tag" "$rc" "$RUNNER_TEMP/$tag-receipt.log" <<'GO'
+          import re,sys
+          from pathlib import Path
+          side,rc,file=sys.argv[1:];log=Path(file).read_text(errors='replace')
+          cases=('missing_grant','restriction','service_key','upstream_unauthorized','proxy_unauthorized','other_namespace','generic_forbidden','unconfirmed')
+          rows=re.findall(r'^\s*--- (PASS|FAIL|SKIP): TestGatewayImportSourceReceipt/([a-z_]+)\s+\(',log,re.M)
+          expected={k:'PASS' for k in cases}
+          if side=='before5':expected['service_key']='FAIL'
+          for state,case in rows:
+              if case in expected:print("Receipt",side,case,state)
+          reason=bool(re.search(r'expected a redacted remedy containing "ask an Installation administrator for a new service key", got Source enrollment was not confirmed\.[^\n]*reconcile custody',log))
+          print("Receipt",side,"exit="+rc,"skipped="+str(sum(v=='SKIP' for v,_ in rows)),"uncertainInsteadOfNewServiceKey="+str(reason).lower())
+          if len(rows)!=8 or {k:v for v,k in rows}!=expected or int(rc)!=(1 if side=='before5' else 0) or reason!=(side=='before5'):sys.exit("Receipt: expected result not established")
+          GO
+      - name: Offline receipt decision — after5
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           set -euo pipefail
           umask 077
-          cd "$RUNNER_TEMP/tree-after4"
+          tag=after5
+          cd "$RUNNER_TEMP/tree-$tag"
           rc=0
-          TMPDIR="$RUNNER_TEMP" go test -json -count=1 -run '^TestGatewaySettingsModelReferences$' ./internal/occcli >"$RUNNER_TEMP/after4-model.jsonl" 2>&1 || rc=$?
-          python3 "$GITHUB_WORKSPACE/validation/scripts/qualification/gateway-review-go.py" after4 model "$rc" "$RUNNER_TEMP/after4-model.jsonl"
+          TMPDIR="$RUNNER_TEMP" go test -v -count=1 -run '^TestGatewayImportSourceReceipt$' ./internal/occcli >"$RUNNER_TEMP/$tag-receipt.log" 2>&1 || rc=$?
+          python3 - "$tag" "$rc" "$RUNNER_TEMP/$tag-receipt.log" <<'GO'
+          import re,sys
+          from pathlib import Path
+          side,rc,file=sys.argv[1:];log=Path(file).read_text(errors='replace')
+          cases=('missing_grant','restriction','service_key','upstream_unauthorized','proxy_unauthorized','other_namespace','generic_forbidden','unconfirmed')
+          rows=re.findall(r'^\s*--- (PASS|FAIL|SKIP): TestGatewayImportSourceReceipt/([a-z_]+)\s+\(',log,re.M)
+          expected={k:'PASS' for k in cases}
+          if side=='before5':expected['service_key']='FAIL'
+          for state,case in rows:
+              if case in expected:print("Receipt",side,case,state)
+          reason=bool(re.search(r'expected a redacted remedy containing "ask an Installation administrator for a new service key", got Source enrollment was not confirmed\.[^\n]*reconcile custody',log))
+          print("Receipt",side,"exit="+rc,"skipped="+str(sum(v=='SKIP' for v,_ in rows)),"uncertainInsteadOfNewServiceKey="+str(reason).lower())
+          if len(rows)!=8 or {k:v for v,k in rows}!=expected or int(rc)!=(1 if side=='before5' else 0) or reason!=(side=='before5'):sys.exit("Receipt: expected result not established")
+          GO
       - name: Verify published controller and runtime
         id: images
         if: ${{ !cancelled() && steps.release_inputs.outcome == 'success' }}
@@ -151,7 +175,7 @@ jobs:
           grep -E '^(OpenClaw Enterprise development stack is ready|Deployment:|Sandbox Driver:)' "$RUNNER_TEMP/up.log"
           ./bin/occ dev check >"$RUNNER_TEMP/check.log" 2>&1
           echo 'occ dev check passed'
-      - name: Verify disposable loopback target and stock verifier
+      - name: Verify target and extract immutable reviewed helpers
         id: fixture
         if: ${{ !cancelled() && steps.cluster.outcome == 'success' && steps.prepare.outcome == 'success' }}
         run: |
@@ -162,6 +186,22 @@ jobs:
           trap 'docker rm -v "$runtime" >/dev/null' EXIT
           docker cp "$runtime:/app/node_modules/openclaw" "$root/openclaw-package"
           ln -s "$root/openclaw-package/openclaw.mjs" "$root/bin/openclaw"
+          python3 - "$RUNNER_TEMP" <<'MODULES'
+          import hashlib,sys
+          from pathlib import Path
+          tmp=Path(sys.argv[1])
+          def fixture(tag,name,want):
+              code=(tmp/('tree-'+tag)/'tests/integration/dev-up-openshell-k3d-real.test.mjs').read_text()
+              a=code.index('async function '+name+'('); b=code.index('\n}\n',a)+2; fn=code[a:b]
+              assert hashlib.sha256(fn.encode()).hexdigest()==want
+              return fn
+          observer=fixture('after4','observeGatewayDraft','c77d7ca24399f67ae90994d573c4d3940c4c86e3667450ed57f17949834fd078')
+          prefix='import assert from "node:assert/strict";\nimport {once} from "node:events";\nimport {createServer as realServer,request as httpRequest} from "node:http";\nlet posts=0,status=0;export const resetStats=()=>{posts=0;status=0};export const getStats=()=>({posts,status});const createServer=(fn)=>realServer((req,res)=>{if(req.method==="POST"&&req.url==="/namespaces/"+process.env.OCC_NAMESPACE+"/agents/validate"){posts++;res.once("finish",()=>{status=res.statusCode})}fn(req,res)});\n'
+          (tmp/'review-observer.mjs').write_text(prefix+'export '+observer)
+          work=fixture('after5','verifyGatewayWorkspace','1821f636386a81aa82a96b6dcff9159109413c4d8473bbf93594b50b36905541')
+          bindings='import assert from "node:assert/strict";\nimport {createHash,randomUUID} from "node:crypto";\nimport {mkdtemp,mkdir,writeFile} from "node:fs/promises";\nimport {join} from "node:path";\nexport function bind({occ,execute}){\n'
+          (tmp/'review-workspace.mjs').write_text(bindings+work+'\nreturn verifyGatewayWorkspace;\n}\n')
+          MODULES
           state="$OCC_DEVELOPMENT_STATE_DIRECTORY"
           [[ $state == "$RUNNER_TEMP/disposable-state" && $(realpath -e "$state") == "$state" ]]
           key="$state/initial-admin-service-key.json"
@@ -172,32 +212,21 @@ jobs:
           ns=$("$RUNNER_TEMP/before5-occ" namespace list -o json 2>"$root/ns.err" | jq -er 'map(select(.name=="default" and .status=="ready"))|select(length==1)|.[0].id')
           [[ $ns =~ ^[[:alnum:]_-]+$ ]]
           printf 'OCC_URL=%s\nOCC_SERVICE_KEY_FILE=%s\nOCC_NAMESPACE=%s\n' "$OCC_URL" "$key" "$ns" >>"$GITHUB_ENV"
-          echo 'Disposable target and ready Namespace verified'
-      - name: Create the new private full stock backup
-        id: backup
+          echo 'Pinned observer and offline-review function verified on the disposable target'
+      - name: Harness source config and real unsaved draft — paired
         if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
         run: |
           set -euo pipefail
           umask 077
-          root="$RUNNER_TEMP/private-comparison";cd "$root/home"
-          core() { env -i PATH="$root/bin:$PATH" HOME="$root/home" OPENCLAW_HOME="$root/home" openclaw "$@" >>"$root/core.log" 2>&1; }
-          core setup --baseline || { echo 'Baseline setup failed'; exit 1; }
-          core backup create --verify --output "$root/full.tar.gz" || { echo 'Stock capture failed'; exit 1; }
-          env -i PATH="$root/bin:$PATH" HOME="$root/home" OPENCLAW_HOME="$root/home" openclaw backup verify "$root/full.tar.gz" --json >"$root/verify.json" 2>"$root/verify.err"
-          jq -e '.ok==true and .sqliteInventoryVerified==true and .symlinkCount==0 and ((.profile // "")=="")' "$root/verify.json" >/dev/null
-          echo 'Private stock full backup verified'
-      - name: Review names — before
-        if: ${{ !cancelled() && steps.backup.outcome == 'success' }}
+          root="$RUNNER_TEMP/private-comparison"
+          (cd "$root/home" && env -i PATH="$root/bin:$PATH" HOME="$root/home" OPENCLAW_HOME="$root/home" openclaw setup --baseline >"$root/setup.log" 2>&1) || { echo 'Harness fixture: stock baseline setup failed'; exit 1; }
+          node validation/scripts/qualification/gateway-local-metadata-proof.mjs harness
+      - name: Private offline document metadata and original omission checks — paired
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
         run: |
           set -euo pipefail
           umask 077
-          node validation/scripts/qualification/gateway-review-comparison.mjs names before
-      - name: Review names — after
-        if: ${{ !cancelled() && steps.backup.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          umask 077
-          node validation/scripts/qualification/gateway-review-comparison.mjs names after
+          node validation/scripts/qualification/gateway-local-metadata-proof.mjs workspace
       - name: Stop this stack
         id: teardown
         if: always() && env.OCC_DEVELOPMENT_STATE_DIRECTORY != ''
