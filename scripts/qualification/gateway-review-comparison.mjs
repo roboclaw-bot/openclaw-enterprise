@@ -248,10 +248,15 @@ async function main() {
       const tag = side + "5",
         receipt = join(root, "receipt.jsonl");
       const names = ["one\u2028two", "one\u2029two", "\uFEFFname", "name\uFEFF"];
-      for (const val of names) {
+      for (const [index, val] of names.entries()) {
+        let exitStatus;
         stage = "source-name-" + side;
         await assert.rejects(
           target(tag, url, [
+            "--namespace",
+            ns,
+            "--url",
+            url,
             "agent",
             "import",
             "--archive",
@@ -264,6 +269,8 @@ async function main() {
             "json",
           ]),
           (err) => {
+            assert.ok(Number.isInteger(err.code) && err.code !== 0);
+            exitStatus = err.code;
             assert.equal(err.stdout, "");
             assert.ok(!err.stderr.includes(val));
             assert.ok(!err.stderr.includes(receipt));
@@ -273,6 +280,21 @@ async function main() {
             );
             return true;
           },
+        );
+        assert.deepEqual(await readdir(root), []);
+        const label = ["line-separator", "paragraph-separator", "leading-BOM", "trailing-BOM"][
+          index
+        ];
+        console.log(
+          "Source " +
+            side +
+            " " +
+            label +
+            " exit=" +
+            exitStatus +
+            " remedy=" +
+            (side === "before" ? "interactive-terminal" : "source-name") +
+            " stdout=empty receipt=absent",
         );
       }
       assert.deepEqual(await readdir(root), []);
