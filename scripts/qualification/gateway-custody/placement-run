@@ -9,7 +9,7 @@ trap finish EXIT
 printf 'Catalog: stage=environment\n'
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 &&
    ${GITHUB_REPOSITORY:-} == roboclaw-bot/openclaw-enterprise && ${GITHUB_ACTOR:-} == roboclaw-bot && ${GITHUB_EVENT_NAME:-} == push &&
-   ${GITHUB_REF:-} == refs/heads/validation/gateway-import-check && ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]*$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[1-9][0-9]*$ &&
+   ${GITHUB_REF:-} == refs/heads/validation/gateway-import-check && ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]*$ && ${GITHUB_RUN_ATTEMPT:-} == 1 &&
    ${CATALOG_START:-} =~ ^[0-9]+$ && -z ${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${KUBECONFIG:-}${OCC_SERVICE_KEY_FILE:-}${OCC_TEST_DATABASE_URL:-} ]]
 export CATALOG_PROJECT="oce-catalog-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 export CATALOG_ROOT="${RUNNER_TEMP:?}/$CATALOG_PROJECT"
@@ -17,7 +17,7 @@ export CATALOG_SRC="$GITHUB_WORKSPACE/measurement"
 validation="$GITHUB_WORKSPACE/validation"
 release="$GITHUB_WORKSPACE/release"
 export OCC_DEVELOPMENT_STATE_DIRECTORY="$RUNNER_TEMP/disposable-state"
-candidate=fe5f0921d429d262ee791b6f470aee2d234898ef
+candidate=0f3db8e7bcbbe54fa62af65eccf16b317e60dcaa
 [[ $(git -C "$validation" rev-parse HEAD) == "$GITHUB_SHA" && $(git -C "$release" rev-parse HEAD) == 433db8334ceb6f1c23b4d0ababe67899fcb76112 ]]
 [[ $(realpath -e "$RUNNER_TEMP") == "$RUNNER_TEMP" ]]
 if [[ $1 == prepare ]]; then
@@ -31,15 +31,17 @@ invoke(){
      CATALOG_SRC="$CATALOG_SRC" CATALOG_PROJECT="$CATALOG_PROJECT" CATALOG_ROOT="$CATALOG_ROOT" CATALOG_RELEASE="$release" \
      CATALOG_START="$CATALOG_START" OCC_DEVELOPMENT_STATE_DIRECTORY="$OCC_DEVELOPMENT_STATE_DIRECTORY" \
      CUSTODY_LIBRARY_ONLY=1 node "$validation/scripts/qualification/gateway-custody/placement.mjs" "$1" | \
-     grep --line-buffered -E '^(Placement: (stage=[a-z0-9-]{1,40}|source and selectors verified|postgres-18-6 stock-roles verified|case=(fresh-absent|placement-upgrade|(canonical|rollback|custody|provider)-(163|164)) result=(pass|fail|absent)|group=(main|rollback|custody|provider)-(163|164) qualified=(true|false) exit=([0-9]{1,3}|none) selected=[1-3]|category=(assertion|history-unsupported|placement-pending|dependency|connection|permission|deadline|output-limit)|prefix=(163|164) qualified=[0-6] requested=(4|6)|failed stage=[a-z0-9-]{1,40})|Catalog: (owned (Pod|namespace) absent|namespace (absent|not claimed)|stage=pod-delete-incomplete))$'
+     grep --line-buffered -E '^(Placement: (stage=[a-z0-9-]{1,40}|source and selectors verified|postgres-18-6 stock-roles verified|case=(continuation-upgrade|(canonical|rollback|custody|provider|restore)-(164|165)) result=(pass|fail|absent)|group=(main|rollback|restore|custody|provider|direct)-(164|165) qualified=(true|false) exit=([0-9]{1,3}|none) selected=1 skipped=([0-9]{1,2}|unknown)|category=(assertion|history-unsupported|placement-pending|dependency|connection|permission|deadline|output-limit|archive-transport|unclassified)|frame=(postgres-migration-compatibility.test.mjs|postgres-migration-transaction-command-cases.ts|postgres-gateway-continuation-upgrade.ts|postgres-gateway-placement-upgrade.ts|migration-history.mjs):[0-9]{1,6}|prefix=(164|165) qualified=[0-6] requested=(1|6)|private archive bytes dumped and restored in the owned Pod|fixture databases and templates absent|failed stage=[a-z0-9-]{1,40})|Catalog: (owned (Pod|namespace) absent|namespace (absent|not claimed)|stage=pod-delete-incomplete))$'
 }
 case "$1" in
  prepare)
    stage=immutable-source
-   git -C "$validation" merge-base --is-ancestor "$candidate" "$GITHUB_SHA"
+   [[ $(git -C "$validation" show -s --format=%P HEAD) == "0c70cdf0c60aa1cce4fcb9c27bb0d32f3730f31f $candidate" &&
+      $(git -C "$validation" rev-parse "$candidate^") == 4458c983bf018ab46c3b660d39ec13a0ec50485c &&
+      $(git -C "$validation" rev-parse "$candidate~2") == 3100ff98875273f6e2105f2b8bb6f6fcc7946e8d ]]
    git -C "$validation" worktree add --quiet --detach "$CATALOG_SRC" "$candidate"
-   [[ $(git -C "$CATALOG_SRC" rev-parse 'HEAD^{tree}') == e8548f6aa5db111aed8b7661a503173730778302 &&
-      $(git -C "$CATALOG_SRC" rev-parse HEAD:migrations) == 16607c2be7d13e77e459a2f0909454313e08fe19 &&
+   [[ $(git -C "$CATALOG_SRC" rev-parse 'HEAD^{tree}') == 0667cf0a3c3930649919aeec911be4f5b8a4d8e5 &&
+      $(git -C "$CATALOG_SRC" rev-parse HEAD:migrations) == eeb63ed19d9ad9afe0b4eec3d93e61679480bacb &&
       $(git -C "$CATALOG_SRC" rev-parse HEAD:tests/fixtures/migrations/provider-completed) == 619f5f8d680d2db3553c5a7db188c9f9baae8fed ]]
    stage=frozen-dependencies
    sum=81350b07e53c9538a02f1f2303b4290fa2d7be04e56e2a970c4cc4b417dc761de196edabd49d55c7dc9580db81007c44143e4e3d7e462b3000d23c255122d065

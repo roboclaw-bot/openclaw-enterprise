@@ -1,4 +1,4 @@
-name: Measure migration 0168 on in-cluster PostgreSQL 18.6
+name: Verify registered migration 0168 compatibility in k3d
 
 on:
   push:
@@ -50,9 +50,9 @@ jobs:
           test "$(git -C release rev-parse HEAD)" = "$RELEASE_SHA"
           (cd release && go build -trimpath -o bin/occ ./cmd/occ && bash scripts/ci/setup-tools.sh k3d) >/dev/null 2>&1
           echo "OCC_DEVELOPMENT_STATE_DIRECTORY=$RUNNER_TEMP/disposable-state" >> "$GITHUB_ENV"
-      - name: Verify immutable migration inputs and prepare frozen Drizzle
+      - name: Pin registered cases and prepare frozen test dependencies
         timeout-minutes: 5
-        run: bash validation/scripts/qualification/gateway-catalog/run prepare
+        run: bash validation/scripts/qualification/gateway-custody/placement-run prepare
       - name: Verify published controller and runtime
         id: images
         run: |
@@ -89,16 +89,16 @@ jobs:
           modules after
           if (( rc != 0 )); then echo 'Catalog: failed stage=hosted-network-preflight'; exit 1; fi
           python3 -I "$guard" up
-      - name: Measure fresh, upgrade, rollback and restored 0168 catalogs
+      - name: Run registered continuation cases and prior rollback control
         run: |
           set -euo pipefail
           budget=$((CATALOG_START + 1445 - $(date +%s)))
           (( budget > 0 )) || { echo "Catalog: qualification budget exhausted"; exit 1; }
-          timeout --kill-after=5s "${budget}s" bash validation/scripts/qualification/gateway-catalog/run measure
+          timeout --kill-after=5s "${budget}s" bash validation/scripts/qualification/gateway-custody/placement-run prove
       - name: Remove and verify the owned Pod and namespace
         if: always()
         timeout-minutes: 2
-        run: bash validation/scripts/qualification/gateway-catalog/run cleanup
+        run: bash validation/scripts/qualification/gateway-custody/placement-run cleanup
       - name: Stop the stock OpenShell stack
         if: always()
         run: python3 -I validation/scripts/qualification/gateway-catalog/stack.py down
