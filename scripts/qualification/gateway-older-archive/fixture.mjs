@@ -36,6 +36,7 @@ const env = {
   OPENCLAW_NO_RESPAWN: "1",
 };
 let stage = "environment";
+let detail;
 
 function measure(pin) {
   const pkg = read("/app/node_modules/openclaw/package.json");
@@ -46,14 +47,19 @@ function measure(pin) {
   const provenance = read("/opt/oce/runtime/provenance.json");
   assert.equal(provenance.commit, pin.core);
   assert.equal(provenance.sourceArchiveSha256, pin.archiveHash);
+  detail = "cli-entrypoint";
+  assert.equal(pkg.bin.openclaw, "openclaw.mjs");
+  assert.ok(fs.statSync(cli).isFile());
+  detail = undefined;
   return pkg.version;
 }
 
-function invoke(args, timeout = 90000) {
+function invoke(args, { timeout = 90000, input } = {}) {
   return execFileSync(process.execPath, [cli, ...args], {
     cwd: env.HOME,
     env,
-    stdio: ["ignore", "pipe", "ignore"],
+    input,
+    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"],
     encoding: "utf8",
     maxBuffer: 2 * 1024 * 1024,
     timeout,
@@ -76,7 +82,7 @@ async function startAndStopSource() {
     while (child.exitCode === null && child.signalCode === null && Date.now() < deadline) {
       try {
         const health = JSON.parse(
-          invoke(["gateway", "call", "health", "--json", "--timeout", "2000"], 20000),
+          invoke(["gateway", "call", "health", "--json", "--timeout", "2000"], { timeout: 20000 }),
         );
         if (health.ok === true) {
           return;
@@ -142,7 +148,30 @@ async function main() {
   if (action === "produce") {
     assert.deepEqual(fs.readdirSync("/handoff"), []);
     stage = "source-gateway";
-    write(env.OPENCLAW_CONFIG_PATH, {
+    detail = "source-baseline";
+    assert.deepEqual(fs.readdirSync(state), []);
+    const workspace = state + "/workspace";
+    const output = invoke([
+      "setup",
+      "--baseline",
+      "--workspace",
+      workspace,
+      "--skip-bootstrap",
+      "--json",
+    ]);
+    detail = "source-baseline-result";
+    const result = JSON.parse(output);
+    assert.equal(result.ok, true);
+    assert.equal(result.configStatus, "created");
+    assert.equal(result.starterFiles, "skipped");
+    assert.equal(result.configPath, env.OPENCLAW_CONFIG_PATH);
+    assert.equal(result.workspaceDir, workspace);
+    assert.equal(result.sessionsDir, state + "/agents/main/sessions");
+    for (const dir of [result.workspaceDir, result.sessionsDir]) {
+      assert.ok(fs.statSync(dir).isDirectory());
+    }
+    detail = "source-settings";
+    const settings = {
       gateway: {
         mode: "local",
         bind: "loopback",
@@ -151,20 +180,22 @@ async function main() {
       },
       agents: {
         defaults: {
-          workspace: state + "/workspace",
-          skipBootstrap: true,
           heartbeat: { every: "0m" },
         },
       },
       plugins: { enabled: false },
       cron: { enabled: false },
-    });
-    invoke(["setup", "--baseline"]);
+    };
+    invoke(["config", "patch", "--stdin"], { input: JSON.stringify(settings) });
+    detail = undefined;
     await startAndStopSource();
     assert.ok(fs.statSync(state + "/state/openclaw.sqlite").size > 0);
     stage = "source-backup";
     invoke(["backup", "create", "--verify", "--output", archive]);
+    detail = "source-verification";
     const manifestVersion = verifyArchive(installed);
+    stage = "archive-handoff";
+    detail = undefined;
     write(receipt, { packageVersion: installed, manifestVersion, sha256: await archiveDigest() });
     return;
   }
@@ -199,6 +230,10 @@ async function main() {
 try {
   await main();
 } catch {
+  // Keep the existing runner's coarse marker. Both lines contain fixed names only.
   console.error("Older Gateway archive fixture failed at " + stage);
+  if (detail) {
+    console.error("Older Gateway archive fixture failed at " + detail);
+  }
   process.exitCode = 1;
 }

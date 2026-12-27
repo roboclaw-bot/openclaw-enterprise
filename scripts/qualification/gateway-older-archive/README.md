@@ -56,7 +56,9 @@ done < <(awk '$1 == "image:" { print $2 }' "$d/resources.yaml")
 ```
 
 Do not replace an existing Pod, ConfigMap or policy. The producer uses synthetic
-state, starts a loopback Gateway, requires a successful health RPC, stops the
+state. It runs `setup --baseline` before adding fixture settings, checks the
+created config and directories, and passes the settings to `config patch --stdin`.
+It starts a loopback Gateway, requires a successful health RPC, stops the
 Gateway, and runs `openclaw backup create --verify`. It seals the archive with a
 digest and a receipt after a second stock verification. The target starts with
 a different empty state directory. It mounts the handoff read-only and runs
@@ -76,6 +78,13 @@ statuses **and** the sanitized receipt:
   .sourcePackageVersion=="2026.12.6" and .archiveVersion==.sourcePackageVersion and
   .targetPackageVersion=="2026.12.14" and (.archiveSha256|test("^[a-f0-9]{64}$")) and
   .productVersionRefusal=="untested" and .imported==false)'
+```
+
+If the Pod fails, filter each container log before displaying it. Accept only
+complete lines that match this expression; do not print the raw logs:
+
+```text
+^Older Gateway archive fixture failed at (environment|runtime-provenance|cli-entrypoint|source-baseline|source-baseline-result|source-settings|source-gateway|source-backup|source-verification|archive-handoff|target-verification)$
 ```
 
 The private handoff is the `handoff` memory volume: `/handoff/older.tar.gz` and

@@ -36,7 +36,10 @@ Do not publish raw state, archive contents, SDK errors or Gateway output.
 The launcher deletes its own namespace on exit. Forced loss of the runner
 relies on disposal of its VM.
 
-- **Source and archive:** A standalone loopback Gateway creates two sessions.
+- **Source and archive:** Stock `setup --baseline` creates the source config,
+  workspace and session directory from empty state. The probe checks the setup
+  receipt before it adds synthetic settings with `config patch --stdin`. A
+  standalone loopback Gateway creates two sessions.
   The probe injects two and three distinct assistant text messages with no
   model call. A workspace document, non-default setting and random Gateway
   authentication token identify this fixture. The probe verifies that the
@@ -50,8 +53,9 @@ relies on disposal of its VM.
   parents. The probe checks the reconstructed chain rather than assuming it.
   Unexpected rows, forks, extra pages, non-text
   content, missing events or listed artifacts fail the check.
-- **Destination:** At its final path, a fresh Gateway and client create their
-  own identity and SQLite binding. The SDK writes new entries under the same
+- **Destination:** The probe repeats baseline setup at the final destination
+  path, before starting a fresh Gateway and client to create their own
+  identity and SQLite binding. The SDK writes new entries under the same
   opaque local keys, preserving the selected session IDs, entry IDs, parent links,
   roles, text, and message and event times. No source database, settings or
   client credential file is copied there. Imported labels, model attribution,

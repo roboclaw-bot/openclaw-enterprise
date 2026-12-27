@@ -24,13 +24,13 @@ let failedAt = "environment";
 function profile(name, port, sourceSetting) {
   const root = path.join(base, name);
   fs.mkdirSync(root);
-  for (const sub of ["state/workspace", "home", "tmp"]) {
+  for (const sub of ["state", "home", "tmp"]) {
     fs.mkdirSync(path.join(root, sub), { recursive: true });
   }
   const state = path.join(root, "state");
   const config = path.join(state, "openclaw.json");
   const token = nonce();
-  save(config, {
+  const settings = {
     gateway: { mode: "local", bind: "loopback", port, auth: { mode: "token", token } },
     agents: {
       defaults: {
@@ -42,7 +42,7 @@ function profile(name, port, sourceSetting) {
     cron: { enabled: false },
     plugins: { enabled: false },
     ...(sourceSetting ? { messages: { responsePrefix: sourceSetting } } : {}),
-  });
+  };
   const home = path.join(root, "home");
   const tmp = path.join(root, "tmp");
   return {
@@ -51,6 +51,7 @@ function profile(name, port, sourceSetting) {
     config,
     port,
     token,
+    settings,
     env: {
       PATH: "/usr/local/bin:/usr/bin:/bin",
       HOME: home,
@@ -69,14 +70,15 @@ function profile(name, port, sourceSetting) {
   };
 }
 
-function node(who, args, timeout = 90000) {
+function node(who, args, input) {
   try {
     return execFileSync(process.execPath, args, {
       cwd: who.env.HOME,
       env: who.env,
-      timeout,
+      timeout: 90000,
+      input,
       killSignal: "SIGKILL",
-      stdio: ["ignore", "pipe", "ignore"],
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"],
       maxBuffer: 2 << 20,
       encoding: "utf8",
     });
@@ -89,6 +91,37 @@ function node(who, args, timeout = 90000) {
   }
 }
 const cli = (who, ...args) => node(who, [launcher, ...args]);
+
+function setupGateway(who, role) {
+  // Existing configs skip first-agent creation. Bootstrap only at the final
+  // source or destination path, never against the staged archive.
+  failedAt = role + "-baseline";
+  assert.deepEqual(fs.readdirSync(who.state), []);
+  const workspace = who.settings.agents.defaults.workspace;
+  const output = cli(
+    who,
+    "setup",
+    "--baseline",
+    "--workspace",
+    workspace,
+    "--skip-bootstrap",
+    "--json",
+  );
+  failedAt = role + "-baseline-result";
+  const result = JSON.parse(output);
+  assert.equal(result.ok, true);
+  assert.equal(result.configStatus, "created");
+  assert.equal(result.starterFiles, "skipped");
+  assert.equal(result.configPath, who.config);
+  assert.equal(result.workspaceDir, workspace);
+  assert.equal(result.sessionsDir, path.join(who.state, "agents/main/sessions"));
+  for (const dir of [result.workspaceDir, result.sessionsDir]) {
+    assert.ok(fs.statSync(dir).isDirectory());
+  }
+  failedAt = role + "-settings";
+  node(who, [launcher, "config", "patch", "--stdin"], JSON.stringify(who.settings));
+}
+
 const rpc = (who, method, params = {}) =>
   JSON.parse(
     cli(
@@ -210,14 +243,17 @@ async function scenario() {
     json("/opt/oce/runtime/build.json").commit,
     "433db8334ceb6f1c23b4d0ababe67899fcb76112",
   );
-  const version = json("/app/node_modules/openclaw/package.json").version;
+  failedAt = "cli-entrypoint";
+  const pkg = json("/app/node_modules/openclaw/package.json");
+  assert.equal(pkg.bin.openclaw, "openclaw.mjs");
+  assert.ok(fs.statSync(launcher).isFile());
+  const version = pkg.version;
   const setting = randomUUID();
   const marker = Buffer.from(nonce());
   phase("source");
   failedAt = "source-profile";
   const source = profile("source", 18791, setting);
-  failedAt = "source-baseline";
-  cli(source, "setup", "--baseline");
+  setupGateway(source, "source");
   failedAt = "source-document";
   fs.writeFileSync(path.join(source.state, "workspace/marker.txt"), marker, { flag: "wx" });
   const jobName = `qualification-${randomUUID()}`;
@@ -286,7 +322,10 @@ async function scenario() {
   failedAt = "archive-create";
   cli(source, "backup", "create", "--verify", "--output", archive);
   remove(source.root); // Neither SDK resolution nor readback can use the live source.
+  failedAt = "archive-reader";
   const reader = profile("reader", 18792);
+  fs.mkdirSync(reader.settings.agents.defaults.workspace);
+  save(reader.config, reader.settings);
   failedAt = "archive-verify";
   const report = JSON.parse(cli(reader, "backup", "verify", archive, "--json"));
   assert.ok(
@@ -341,8 +380,7 @@ async function scenario() {
   phase("destination");
   failedAt = "destination-profile";
   const destination = profile("destination", 18793);
-  failedAt = "destination-baseline";
-  cli(destination, "setup", "--baseline");
+  setupGateway(destination, "destination");
   // Start once to establish the stock state/client pair at its final location.
   failedAt = "destination-health";
   await gateway(destination, () => {});
