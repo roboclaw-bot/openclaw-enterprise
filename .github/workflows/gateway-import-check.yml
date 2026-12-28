@@ -1,4 +1,4 @@
-name: Qualify stock refusal without independent Gateway commissioning
+name: Verify guarded Gateway inspection and offline SDK rejection receipts
 
 on:
   push:
@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      CANDIDATE: c5abb6b5524ee478789445455477c19c5a706c49
-      CANDIDATE_TREE: 2029588109e3ec36443a90717a1bef5afd93dcae
+      CANDIDATE: bc62168627c28d7c639ca34f8a6573b6c611c8a6
+      CANDIDATE_TREE: d46bf124b538a9bf951a314f694144867a354d73
       OCC_DEVELOPMENT_CONTROL_PLANE: kubernetes
       OCC_DEVELOPMENT_COMPUTE_DRIVER: kubernetes
       OCC_DEVELOPMENT_SANDBOX_DRIVER: openshell
@@ -48,27 +48,16 @@ jobs:
       - name: Verify preflight, commissioning refusal, replay and gap-free observation
         id: commissioning
         run: bash validation/scripts/qualification/gateway-target-version/run commissioning candidate
-      - name: Check budget for independent fixture cases
-        id: optional
+      - name: Prepare exact offline SDK revisions and one frozen installation
+        id: sdk_inputs
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          if (( $(date +%s) - PROOF_START < 840 )); then echo 'admit=yes' >> "$GITHUB_OUTPUT"
-          else echo 'Commissioning: optional cases not run; budget reserved for cleanup'; fi
-      - name: Verify offline CLI remedies with exact test-only baseline overlay
-        if: ${{ !cancelled() && steps.optional.outputs.admit == 'yes' }}
-        run: bash validation/scripts/qualification/gateway-target-version/run remedy candidate
-      - name: Run seven registered PostgreSQL cases in the isolated test Pod
-        if: ${{ !cancelled() && steps.optional.outputs.admit == 'yes' }}
-        run: |
-          set -euo pipefail
-          budget=$((PROOF_START + 1420 - $(date +%s)))
-          if ((budget < 275)); then echo 'Commissioning: PostgreSQL cases not run; budget reserved for cleanup'; exit 0; fi
-          timeout --kill-after=5s "${budget}s" bash validation/scripts/qualification/gateway-target-version/placement-db-run measure
-      - name: Remove and verify the isolated PostgreSQL Pod and namespace
-        timeout-minutes: 2
-        if: ${{ always() && env.PROOF_START != '' }}
-        run: bash validation/scripts/qualification/gateway-target-version/placement-db-run cleanup
+        run: bash validation/scripts/qualification/gateway-target-version/run sdk-inputs candidate
+      - name: Verify old expectations reject the commissioning guard
+        if: ${{ !cancelled() && steps.sdk_inputs.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run sdk-before candidate
+      - name: Verify candidate guard and localhost TLS recorder expectations
+        if: ${{ !cancelled() && steps.sdk_inputs.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run sdk-after candidate
       - name: Tear down the candidate stack and private fixtures
         if: ${{ always() && env.PROOF_START != '' }}
         timeout-minutes: 3

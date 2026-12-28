@@ -30,7 +30,8 @@ import {
 } from "./context.mjs";
 import { stageRuntime, attestRegistryDetach, attestMountedRuntime } from "./runtime-manifest.mjs";
 
-import { commissioningCase, offlineRemedies } from "./commissioning.mjs";
+import { sdkInputs, sdkCase, sdkCleanup } from "./guard-sdk.mjs";
+import { commissioningCase } from "./commissioning.mjs";
 import { assertionLocation } from "./shipping-diagnostics.mjs";
 import { launch } from "./launch-diagnostics.mjs";
 import { inspectFailedInitialization } from "./failed-startup.mjs";
@@ -59,19 +60,23 @@ function inputs() {
     assert.equal(git(dir, "rev-parse", "HEAD^{tree}"), tree);
     cleanImageSource(dir);
   }
-  assert.equal(candidate, "c5abb6b5524ee478789445455477c19c5a706c49");
-  assert.equal(env.CANDIDATE_TREE, "2029588109e3ec36443a90717a1bef5afd93dcae");
+  assert.equal(candidate, "bc62168627c28d7c639ca34f8a6573b6c611c8a6");
+  assert.equal(env.CANDIDATE_TREE, "d46bf124b538a9bf951a314f694144867a354d73");
   assert.equal(
     git(checkout, "show", "-s", "--format=%P", "HEAD"),
-    "d13d156b5eab9a2f7907887c6a1b18ff60969c1b " + candidate,
+    "9c1d6c10545728f7b402877b6ede6d4f2ad3675b " + candidate,
   );
-  assert.equal(git(src, "rev-parse", "HEAD^"), "f338a9dec1bb5337578d6000b2323a3f646e53a7");
-  assert.equal(git(src, "rev-parse", "HEAD~2"), "2201dd57e6a5e82091220ffb160dcf798c18173a");
-  assert.equal(git(src, "rev-parse", "HEAD~3"), "4b6bf601dfcaba0b8a6793f3caab106fbb4a013d");
+  assert.equal(git(src, "rev-parse", "HEAD^"), "b21493bc79bf828220b8ec3e0eaa473d5a7902f8");
+  assert.equal(git(src, "rev-parse", "HEAD~2"), "c5abb6b5524ee478789445455477c19c5a706c49");
   for (const [path, id] of Object.entries({
-    "apps/controller": "52ee30859b267a114d9ed39612613ef4d901976e",
+    "apps/controller": "c61aa6fac2c45508dd15413aafa3327dcf9ba778",
     "internal/occcli": "66b11ed3e3e85351dd11fb6a18d5bc12dc325cb1",
     "deploy/helm/openclaw-enterprise": env.CHART_TREE,
+    "apps/controller/src/drivers/compute/kubernetes/gateway-version-create-error.ts":
+      "b1085df7699e58f226510b6f0cea293f7663333b",
+    "apps/controller/src/drivers/compute/kubernetes/gateway-version.ts":
+      "3022db569b922e8c30d2e6a33df385d8d0f1f264",
+    "tests/conformance/kubernetes-client.test.ts": "4d9c63f23a886b18bd403e239d4e175242abe01c",
     "apps/controller/src/worker.ts": "f5f1e36b5d599fc3842f467156413a34d1de40e0",
     "apps/controller/src/drivers/compute/kubernetes/index.ts":
       "b446eb4ae1dda2df71fad39a930e621dfd654b5a",
@@ -499,6 +504,7 @@ function down() {
       git(checkout, "worktree", "remove", src);
     }
   });
+  clean(sdkCleanup);
   clean(() => fs.rmSync(ram, { recursive: true }));
   if (!failed) {
     fs.rmSync(root, { recursive: true });
@@ -526,8 +532,12 @@ try {
     case "attest":
       attest();
       break;
-    case "remedy":
-      offlineRemedies(mark);
+    case "sdk-inputs":
+      sdkInputs(mark);
+      break;
+    case "sdk-before":
+    case "sdk-after":
+      sdkCase(phase, mark);
       break;
     case "commissioning":
       await commissioningCase(mark);
