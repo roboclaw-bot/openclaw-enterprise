@@ -64,6 +64,10 @@ function inputs() {
   assert.equal(env.CANDIDATE_TREE, "d46bf124b538a9bf951a314f694144867a354d73");
   assert.equal(
     git(checkout, "show", "-s", "--format=%P", "HEAD"),
+    "e0161ff87450162f529c4f6367de707559b2bdbc",
+  );
+  assert.equal(
+    git(checkout, "show", "-s", "--format=%P", "HEAD^"),
     "9c1d6c10545728f7b402877b6ede6d4f2ad3675b " + candidate,
   );
   assert.equal(git(src, "rev-parse", "HEAD^"), "b21493bc79bf828220b8ec3e0eaa473d5a7902f8");
