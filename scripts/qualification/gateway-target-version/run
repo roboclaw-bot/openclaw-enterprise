@@ -9,8 +9,8 @@ exec 2>/dev/null # Only the fixed phase result is public on failure.
    ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 &&
    ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]*$ && ${GITHUB_RUN_ATTEMPT:-} == 1 &&
    ${PROOF_START:-} =~ ^[0-9]+$ && -z ${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${KUBECONFIG:-} ]] || exit 2
-case $1 in inputs|images|up|attest|commissioning|sdk-inputs|sdk-before|sdk-after|down) ;; *) exit 2;; esac
-[[ $2 == candidate && $CANDIDATE == bc62168627c28d7c639ca34f8a6573b6c611c8a6 && $CANDIDATE_TREE == d46bf124b538a9bf951a314f694144867a354d73 ]]
+case $1 in inputs|images|up|attest|includes-prepare-[45]|includes-go-[45]|includes-live-[45]|commissioning|sdk-inputs|sdk-before|sdk-after|down) ;; *) exit 2;; esac
+[[ $2 == candidate && $CANDIDATE == f869f64d82a44e6f2c72f04478e54a8b563c281e && $CANDIDATE_TREE == 27768f40e8d1809454c2ec40b22e4eaf1054daed ]]
 export STOP_SIDE=candidate HELPER_BLOB=adc251982515c5e7a41a27685c3b2df6d8dc1797
 export CHART_TREE=84d39f586a27ed01e6c70042d20bae2f3a1f846c
 [[ ${OCC_DEVELOPMENT_CONTROL_PLANE:-} == kubernetes && ${OCC_DEVELOPMENT_COMPUTE_DRIVER:-} == kubernetes &&

@@ -31,6 +31,7 @@ import {
 import { stageRuntime, attestRegistryDetach, attestMountedRuntime } from "./runtime-manifest.mjs";
 
 import { sdkInputs, sdkCase, sdkCleanup } from "./guard-sdk.mjs";
+import { prepareIncludes, includesGo, liveIncludes, cleanupIncludes } from "./includes.mjs";
 import { commissioningCase } from "./commissioning.mjs";
 import { assertionLocation } from "./shipping-diagnostics.mjs";
 import { launch } from "./launch-diagnostics.mjs";
@@ -60,21 +61,19 @@ function inputs() {
     assert.equal(git(dir, "rev-parse", "HEAD^{tree}"), tree);
     cleanImageSource(dir);
   }
-  assert.equal(candidate, "bc62168627c28d7c639ca34f8a6573b6c611c8a6");
-  assert.equal(env.CANDIDATE_TREE, "d46bf124b538a9bf951a314f694144867a354d73");
+  assert.equal(candidate, "f869f64d82a44e6f2c72f04478e54a8b563c281e");
+  assert.equal(env.CANDIDATE_TREE, "27768f40e8d1809454c2ec40b22e4eaf1054daed");
   assert.equal(
     git(checkout, "show", "-s", "--format=%P", "HEAD"),
-    "e0161ff87450162f529c4f6367de707559b2bdbc",
+    "6436eca28b0f891acc96d7b832a88ec3dde95481 e21d4ee9eaf736040018cb2525b86d4b02455e4d " +
+      candidate,
   );
-  assert.equal(
-    git(checkout, "show", "-s", "--format=%P", "HEAD^"),
-    "9c1d6c10545728f7b402877b6ede6d4f2ad3675b " + candidate,
-  );
-  assert.equal(git(src, "rev-parse", "HEAD^"), "b21493bc79bf828220b8ec3e0eaa473d5a7902f8");
-  assert.equal(git(src, "rev-parse", "HEAD~2"), "c5abb6b5524ee478789445455477c19c5a706c49");
+  assert.equal(git(src, "rev-parse", "HEAD^"), "bc62168627c28d7c639ca34f8a6573b6c611c8a6");
+  assert.equal(git(src, "rev-parse", "HEAD~2"), "b21493bc79bf828220b8ec3e0eaa473d5a7902f8");
+  assert.equal(git(src, "rev-parse", "HEAD~3"), "c5abb6b5524ee478789445455477c19c5a706c49");
   for (const [path, id] of Object.entries({
     "apps/controller": "c61aa6fac2c45508dd15413aafa3327dcf9ba778",
-    "internal/occcli": "66b11ed3e3e85351dd11fb6a18d5bc12dc325cb1",
+    "internal/occcli": "b6d1ed9f760e6e89c4800632d3a8566204ce50eb",
     "deploy/helm/openclaw-enterprise": env.CHART_TREE,
     "apps/controller/src/drivers/compute/kubernetes/gateway-version-create-error.ts":
       "b1085df7699e58f226510b6f0cea293f7663333b",
@@ -88,7 +87,7 @@ function inputs() {
       "bf3012adf632493177c5bd58acc2882a9a406a17",
     "tests/helpers/gateway-import-version.ts": env.HELPER_BLOB,
     "tests/integration/dev-up-openshell-k3d-real.test.mjs":
-      "db71870627b19b99ff6610dba9b96ca1c5d0f76e",
+      "7b872b2a8a61d5d9da637ff08cfdf04b81b77bf9",
     "scripts/build-controller.ts": "3323b2b8c07a67ff804a207f9bcc5bf4b6622139",
     "internal/occdev/registry_k3d.go": "de174620c5cca4f672742c36108448d1b69f6322",
     "scripts/ci/k3d-quickstart/loopback-image-registry.ts":
@@ -508,6 +507,7 @@ function down() {
       git(checkout, "worktree", "remove", src);
     }
   });
+  clean(cleanupIncludes);
   clean(sdkCleanup);
   clean(() => fs.rmSync(ram, { recursive: true }));
   if (!failed) {
@@ -535,6 +535,18 @@ try {
       break;
     case "attest":
       attest();
+      break;
+    case "includes-prepare-4":
+    case "includes-prepare-5":
+      prepareIncludes(phase.at(-1), mark);
+      break;
+    case "includes-go-4":
+    case "includes-go-5":
+      includesGo(phase.at(-1), mark);
+      break;
+    case "includes-live-4":
+    case "includes-live-5":
+      await liveIncludes(phase.at(-1), mark);
       break;
     case "sdk-inputs":
       sdkInputs(mark);

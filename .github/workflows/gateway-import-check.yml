@@ -1,4 +1,4 @@
-name: Verify guarded Gateway inspection and offline SDK rejection receipts
+name: Verify archived Gateway settings includes and guarded SDK receipts
 
 on:
   push:
@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      CANDIDATE: bc62168627c28d7c639ca34f8a6573b6c611c8a6
-      CANDIDATE_TREE: d46bf124b538a9bf951a314f694144867a354d73
+      CANDIDATE: f869f64d82a44e6f2c72f04478e54a8b563c281e
+      CANDIDATE_TREE: 27768f40e8d1809454c2ec40b22e4eaf1054daed
       OCC_DEVELOPMENT_CONTROL_PLANE: kubernetes
       OCC_DEVELOPMENT_COMPUTE_DRIVER: kubernetes
       OCC_DEVELOPMENT_SANDBOX_DRIVER: openshell
@@ -45,8 +45,29 @@ jobs:
       - name: Verify API, single worker, migration and mounted runtime (candidate)
         id: ready
         run: bash validation/scripts/qualification/gateway-target-version/run attest candidate
+      - name: "Bind and build both shipping CLIs (9064)"
+        id: pair4
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run includes-prepare-4 candidate
+      - name: "Test registered archived configuration cases (9064)"
+        if: ${{ !cancelled() && steps.pair4.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run includes-go-4 candidate
+      - name: "Compare stock archive previews through real OCC (9064)"
+        if: ${{ !cancelled() && steps.pair4.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run includes-live-4 candidate
+      - name: "Bind and build both shipping CLIs (9065)"
+        id: pair5
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run includes-prepare-5 candidate
+      - name: "Test registered archived configuration cases (9065)"
+        if: ${{ !cancelled() && steps.pair5.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run includes-go-5 candidate
+      - name: "Compare stock archive previews through real OCC (9065)"
+        if: ${{ !cancelled() && steps.pair5.outcome == 'success' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run includes-live-5 candidate
       - name: Verify preflight, commissioning refusal, replay and gap-free observation
         id: commissioning
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash validation/scripts/qualification/gateway-target-version/run commissioning candidate
       - name: Prepare exact offline SDK revisions and one frozen installation
         id: sdk_inputs
