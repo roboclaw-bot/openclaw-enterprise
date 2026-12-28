@@ -30,7 +30,7 @@ import {
 } from "./context.mjs";
 import { stageRuntime, attestRegistryDetach, attestMountedRuntime } from "./runtime-manifest.mjs";
 
-import { stopCase } from "./stop-order.mjs";
+import { commissioningCase, offlineRemedies } from "./commissioning.mjs";
 import { assertionLocation } from "./shipping-diagnostics.mjs";
 import { launch } from "./launch-diagnostics.mjs";
 import { inspectFailedInitialization } from "./failed-startup.mjs";
@@ -59,72 +59,44 @@ function inputs() {
     assert.equal(git(dir, "rev-parse", "HEAD^{tree}"), tree);
     cleanImageSource(dir);
   }
-  const fixed = "0f3db8e7bcbbe54fa62af65eccf16b317e60dcaa",
-    baseline = "b0dbf8ae82f3e4d9f467a055c083ac8845f003f2";
+  assert.equal(candidate, "c5abb6b5524ee478789445455477c19c5a706c49");
+  assert.equal(env.CANDIDATE_TREE, "2029588109e3ec36443a90717a1bef5afd93dcae");
   assert.equal(
     git(checkout, "show", "-s", "--format=%P", "HEAD"),
-    "4161e76ada18486dc7dccb6e5671b617cbee50d9",
+    "d13d156b5eab9a2f7907887c6a1b18ff60969c1b " + candidate,
   );
-  assert.equal(git(checkout, "rev-parse", "4161e76a~1^2"), fixed);
-  git(checkout, "merge-base", "--is-ancestor", baseline, fixed);
-  const old = env.STOP_SIDE === "baseline";
-  assert.equal(candidate, old ? baseline : fixed);
-  assert.equal(
-    env.CANDIDATE_TREE,
-    old ? "470e8cfec1c2c9b16c339d3eb3458eb526ab25a4" : "0667cf0a3c3930649919aeec911be4f5b8a4d8e5",
-  );
-  assert.equal(env.HELPER_BLOB, "e69f8eb9cd1ac985ba410e443cff4a42874885fe");
-  assert.equal(
-    git(checkout, "rev-parse", fixed + ":tests/helpers/gateway-import-version.ts"),
-    env.HELPER_BLOB,
-  );
-  assert.equal(
-    git(checkout, "rev-parse", fixed + ":tests/integration/dev-up-openshell-k3d-real.test.mjs"),
-    "a5f7ad3320947e9742f2eb90cdd8aa24e07f9574",
-  );
-  // Both tested revisions invoke the same unmodified helper, from the reviewed candidate.
-  const hp = join(root, "stop-helper.mts");
-  fs.writeFileSync(
-    hp,
-    exec("git", ["-C", checkout, "show", fixed + ":tests/helpers/gateway-import-version.ts"], {
-      encoding: null,
-    }),
-    { flag: "wx", mode: 0o600 },
-  );
-  assert.equal(git(checkout, "hash-object", hp), env.HELPER_BLOB);
+  assert.equal(git(src, "rev-parse", "HEAD^"), "f338a9dec1bb5337578d6000b2323a3f646e53a7");
+  assert.equal(git(src, "rev-parse", "HEAD~2"), "2201dd57e6a5e82091220ffb160dcf798c18173a");
+  assert.equal(git(src, "rev-parse", "HEAD~3"), "4b6bf601dfcaba0b8a6793f3caab106fbb4a013d");
   for (const [path, id] of Object.entries({
+    "apps/controller": "52ee30859b267a114d9ed39612613ef4d901976e",
+    "internal/occcli": "66b11ed3e3e85351dd11fb6a18d5bc12dc325cb1",
     "deploy/helm/openclaw-enterprise": env.CHART_TREE,
+    "apps/controller/src/worker.ts": "f5f1e36b5d599fc3842f467156413a34d1de40e0",
+    "apps/controller/src/drivers/compute/kubernetes/index.ts":
+      "b446eb4ae1dda2df71fad39a930e621dfd654b5a",
+    "apps/controller/src/drivers/compute/gateway-version-commissioning.ts":
+      "bf3012adf632493177c5bd58acc2882a9a406a17",
+    "tests/helpers/gateway-import-version.ts": env.HELPER_BLOB,
+    "tests/integration/dev-up-openshell-k3d-real.test.mjs":
+      "db71870627b19b99ff6610dba9b96ca1c5d0f76e",
     "scripts/build-controller.ts": "3323b2b8c07a67ff804a207f9bcc5bf4b6622139",
-    "internal/occcli/agent_import_version.go": "cfaa9202751298198318db5277b07105d8637a12",
     "internal/occdev/registry_k3d.go": "de174620c5cca4f672742c36108448d1b69f6322",
     "scripts/ci/k3d-quickstart/loopback-image-registry.ts":
       "746fd7150ad15469a0e90309eb1ae10018a02c91",
-    "packages/occ/src/state/postgres-audit-delivery.ts": "f7d45195678afaa1f912aa5aa2ad34febfe91b6f",
-    "packages/occ/src/state/postgres-work-queue.ts": old
-      ? "5b94b8c8212d136df76752c6a389388060f10101"
-      : "1d2efe89ac405a89386e62717343d9047234c3c4",
-    "apps/controller/src/worker.ts": old
-      ? "bb15156ae104097e02ed8dbd2512331a0e0f0350"
-      : "06351d896768a8e368adb58c919a129d2fd6a5e4",
-    migrations: old
-      ? "c1f7d47476f50fdfcaca6fbb3db159aa3910a35f"
-      : "eeb63ed19d9ad9afe0b4eec3d93e61679480bacb",
-    "migrations/meta/_canonical-history.json": old
-      ? "b9197b7e1634579a25aecca4a2224043b060719d"
-      : "d1cdf7904e2c573ddb9b147c038c93a430255f57",
+    migrations: "eeb63ed19d9ad9afe0b4eec3d93e61679480bacb",
+    "migrations/meta/_canonical-history.json": "d1cdf7904e2c573ddb9b147c038c93a430255f57",
   }))
     assert.equal(git(src, "rev-parse", "HEAD:" + path), id);
-  assert.equal(
-    json(join(src, "migrations/meta/_canonical-history.json")).entries.length,
-    old ? 164 : 166,
-  );
+  assert.equal(env.HELPER_BLOB, "adc251982515c5e7a41a27685c3b2df6d8dc1797");
+  assert.equal(json(join(src, "migrations/meta/_canonical-history.json")).entries.length, 166);
   assert.equal(
     fs.realpathSync(env.OCC_DEVELOPMENT_CHART_REF),
     join(src, "deploy/helm/openclaw-enterprise"),
   );
   assert.equal(
     json(join(src, "migrations/meta/_journal.json")).entries.at(-1).tag,
-    old ? "0166_gateway_version_checks" : "0168_gateway_version_continuations",
+    "0168_gateway_version_continuations",
   );
   mark("tools");
   quiet("bash", ["scripts/ci/setup-tools.sh", "k3d"], { cwd: src });
@@ -533,9 +505,7 @@ function down() {
   } // retain intact state for stock cleanup on failure; VM is ephemeral
   assert.equal(failed, false);
   assert.ok(!fs.existsSync(src) && !fs.existsSync(root) && !fs.existsSync(ram));
-  console.log(
-    "Stop " + env.STOP_SIDE + ": stack, owned registry, extractors and private state removed",
-  );
+  console.log("Commissioning: stack, owned registry, extractors and private state removed");
 }
 try {
   assert.equal(origin, "roboclaw-bot/openclaw-enterprise");
@@ -556,8 +526,11 @@ try {
     case "attest":
       attest();
       break;
-    case "stop":
-      await stopCase(mark);
+    case "remedy":
+      offlineRemedies(mark);
+      break;
+    case "commissioning":
+      await commissioningCase(mark);
       break;
     case "down":
       down();

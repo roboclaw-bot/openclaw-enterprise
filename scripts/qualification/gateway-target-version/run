@@ -9,13 +9,9 @@ exec 2>/dev/null # Only the fixed phase result is public on failure.
    ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 &&
    ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]*$ && ${GITHUB_RUN_ATTEMPT:-} == 1 &&
    ${PROOF_START:-} =~ ^[0-9]+$ && -z ${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${KUBECONFIG:-} ]] || exit 2
-case $1 in inputs|images|up|attest|stop|down) ;; *) exit 2;; esac
-case $2 in
- candidate) export CANDIDATE=0f3db8e7bcbbe54fa62af65eccf16b317e60dcaa CANDIDATE_TREE=0667cf0a3c3930649919aeec911be4f5b8a4d8e5;;
- baseline) export CANDIDATE=b0dbf8ae82f3e4d9f467a055c083ac8845f003f2 CANDIDATE_TREE=470e8cfec1c2c9b16c339d3eb3458eb526ab25a4;;
- *) exit 2;;
-esac
-export STOP_SIDE="$2" HELPER_BLOB=e69f8eb9cd1ac985ba410e443cff4a42874885fe
+case $1 in inputs|images|up|attest|commissioning|remedy|down) ;; *) exit 2;; esac
+[[ $2 == candidate && $CANDIDATE == c5abb6b5524ee478789445455477c19c5a706c49 && $CANDIDATE_TREE == 2029588109e3ec36443a90717a1bef5afd93dcae ]]
+export STOP_SIDE=candidate HELPER_BLOB=adc251982515c5e7a41a27685c3b2df6d8dc1797
 export CHART_TREE=84d39f586a27ed01e6c70042d20bae2f3a1f846c
 [[ ${OCC_DEVELOPMENT_CONTROL_PLANE:-} == kubernetes && ${OCC_DEVELOPMENT_COMPUTE_DRIVER:-} == kubernetes &&
    ${OCC_DEVELOPMENT_CONTAINER_ENGINE:-} == docker && ${OCC_DEVELOPMENT_SANDBOX_DRIVER:-} == openshell ]]
@@ -36,9 +32,6 @@ export OCC_DEVELOPMENT_CHART_REF="$VP_SRC/deploy/helm/openclaw-enterprise"
 if [[ $1 == inputs ]]; then
   [[ $(realpath -e "$RUNNER_TEMP") == "$RUNNER_TEMP" && $(stat -fc '%T' /dev/shm) == tmpfs ]]
   [[ $(realpath -e /tmp) == /tmp && $(stat -c %u:%a /tmp) == 0:1777 ]]
-  if [[ $2 == baseline ]];then
-    [[ ! -e /tmp/version-proof-$owner-candidate && ! -e /dev/shm/version-proof-$owner-candidate && ! -e $RUNNER_TEMP/version-source-$owner-candidate ]]
-  fi
   mkdir -m 700 "$VP_ROOT" "$VP_RAM"
   printf '%s\n' "$owner" > "$VP_ROOT/owner"
   printf '%s\n' "$owner" > "$VP_RAM/owner"
@@ -56,7 +49,7 @@ if [[ $1 == down ]]; then budget=165; else
 fi
 (( budget > 0 )) || { echo 'Target version: job budget exhausted'; exit 1; }
 if timeout --kill-after=2s "${budget}s" node "$script/runner.mjs" "$1"; then
-  printf 'Stop %s: %s passed\n' "$2" "$1"
+  printf 'Commissioning %s: %s passed\n' "$2" "$1"
 else
-  rc=$?; printf 'Stop %s: %s failed (exit %d)\n' "$2" "$1" "$rc"; exit "$rc"
+  rc=$?; printf 'Commissioning %s: %s failed (exit %d)\n' "$2" "$1" "$rc"; exit "$rc"
 fi

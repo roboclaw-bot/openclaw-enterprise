@@ -19,15 +19,34 @@ const mark = (s) => {
   stage = s;
   say("stage=" + s);
 };
-const file = "tests/integration/postgres-agent-provisioning.test.ts";
-const cases = [
+const file = "tests/integration/postgres-agent-provisioning-member.test.ts";
+export const pattern =
+  "^(uncommissioned Gateway checks|a bounded pre-gate admission wait|gate release rechecks preserve|a queued Gateway version check|released Gateway handoffs|revocation at released-version observation)";
+export const cases = [
+  ["denial", "a queued Gateway version check audits the exact Namespace create denial"],
   [
-    "immutable-placement-and-lease",
-    "Gateway inspection intent requires one immutable placement receipt and a current lease",
+    "outage",
+    "a queued Gateway version check reports an unavailable IAM read without auditing a denial",
   ],
   [
-    "status-refusal-projection",
-    "Gateway version status projects package refusals and withholds unknown queue codes",
+    "recovery",
+    "released Gateway handoffs are private and single-use across PostgreSQL claim recovery",
+  ],
+  [
+    "revocation",
+    "revocation at released-version observation retains a genuine denial privately until cleanup",
+  ],
+  [
+    "bounded-wait",
+    "a bounded pre-gate admission wait yields known Job custody to an unrelated Agent Stop",
+  ],
+  [
+    "gate-recheck",
+    "gate release rechecks preserve the observed identity and real refusal across cleanup retry",
+  ],
+  [
+    "uncommissioned",
+    "uncommissioned Gateway checks fail before dispatch and preserve legacy cleanup custody",
   ],
 ];
 export function selected(tap, rc, signaled) {
@@ -45,14 +64,14 @@ export function selected(tap, rc, signaled) {
   const ok =
     rc === 0 &&
     !signaled &&
-    rows.length === 2 &&
+    rows.length === 7 &&
     !lines.some((l) => /^ +(?:not )?ok \d+ - /.test(l)) &&
     results.every((x) => x[1] === "pass") &&
     [
-      "1..2",
-      "# tests 2",
+      "1..7",
+      "# tests 7",
       "# suites 0",
-      "# pass 2",
+      "# pass 7",
       "# fail 0",
       "# cancelled 0",
       "# skipped 0",
@@ -64,20 +83,36 @@ async function main() {
   process.umask(0o077);
   mark("inputs");
   assert.equal(process.versions.node, "24.22.1");
-  assert.equal(git("rev-parse", "HEAD"), "fe5f0921d429d262ee791b6f470aee2d234898ef");
-  assert.equal(git("rev-parse", "HEAD^{tree}"), "e8548f6aa5db111aed8b7661a503173730778302");
+  assert.equal(git("rev-parse", "HEAD"), "c5abb6b5524ee478789445455477c19c5a706c49");
+  assert.equal(git("rev-parse", "HEAD^{tree}"), "2029588109e3ec36443a90717a1bef5afd93dcae");
   assert.equal(git("status", "--porcelain", "--untracked-files=all"), "");
-  assert.equal(git("hash-object", file), "40b2170b719ade225db140d1ab84a234ec1bfa74");
+  assert.equal(git("hash-object", file), "d5eb95a9eb344cca6f856068a379617c74d77bdc");
   const dep = "tests/integration/postgres-agent-provisioning-dependency-cases.ts";
-  assert.equal(git("hash-object", dep), "13d223c9443e230ee8dbeced895d8451caf7958d");
-  const body = await readFile(join(src, dep), "utf8");
+  assert.equal(git("hash-object", dep), "d9116eb7f65ee2416abe33eccc3053396886449c");
+  assert.equal(
+    git("hash-object", "tests/integration/postgres-agent-provisioning-fixture.ts"),
+    "b6cdd7e512e4113a4415398ae6ff58e68a16e964",
+  );
+  assert.equal(
+    git("hash-object", "scripts/ci/test-suites/postgres-platform.json"),
+    "ed9b0cbfd50d6436db1eb437a0f0bcd8d249af54",
+  );
+  const registered = JSON.parse(
+    await readFile(join(src, "scripts/ci/test-suites/postgres-platform.json")),
+  ).files.filter((x) => x.path === file);
+  assert.equal(registered.length, 1);
+  assert.deepEqual(
+    registered[0].expectedTests.filter((n) => new RegExp(pattern).test(n)).sort(),
+    cases.map((x) => x[1]).sort(),
+  );
+  const body = await readFile(join(src, file), "utf8");
   for (const [, name] of cases) assert.equal(body.split('"' + name + '"').length, 2);
   const manifest = JSON.parse(await readFile(join(src, "migrations/meta/_canonical-history.json")));
   assert.equal(
     git("hash-object", "migrations/meta/_canonical-history.json"),
-    "f9de9a44ed24191b83f045c2e0c81b68de297681",
+    "d1cdf7904e2c573ddb9b147c038c93a430255f57",
   );
-  assert.equal(manifest.entries.length, 165);
+  assert.equal(manifest.entries.length, 166);
   const require = createRequire(join(src, "package.json")),
     pg = require("pg");
   const stepEnv = {
@@ -181,17 +216,18 @@ async function main() {
       ledger.map((v) => [v.hash, Number(v.created_at)]),
       manifest.entries.map((v) => [v.sha256, v.when]),
     );
-    say("isolated roles and 165 receipts verified");
+    say("isolated roles and 166 receipts verified");
     mark("registered-cases");
     const r = runNode(
       [
         "--test",
+        "--test-concurrency=1",
         "--test-reporter=tap",
-        "--test-name-pattern=^(?:" + cases.map((x) => x[1]).join("|") + ")$",
+        "--test-name-pattern=" + pattern,
         file,
       ],
       { OCC_TEST_DATABASE_URL: appUrl },
-      180000,
+      350000,
     );
     const tap = r.stdout ?? "",
       v = selected(tap, r.status, r.signal);
@@ -219,6 +255,13 @@ async function main() {
                   ? "assertion"
                   : "unclassified";
       say("category=" + category);
+      const frames = new Set();
+      for (const m of priv.matchAll(
+        /\/(postgres-agent-provisioning-member\.test\.ts|postgres-agent-provisioning-fixture\.ts|worker\.ts|postgres-work-queue\.ts|gateway-version-gate\.ts|wait-for\.ts):([1-9][0-9]{0,5}):[0-9]+/g,
+      )) {
+        if (frames.size < 8) frames.add(m[1] + ":" + m[2]);
+      }
+      for (const f of frames) say("frame=" + f);
       throw Error();
     }
   } finally {

@@ -1,4 +1,4 @@
-name: Verify Stop ordering with a single shipping Gateway version worker
+name: Qualify stock refusal without independent Gateway commissioning
 
 on:
   push:
@@ -12,6 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
+      CANDIDATE: c5abb6b5524ee478789445455477c19c5a706c49
+      CANDIDATE_TREE: 2029588109e3ec36443a90717a1bef5afd93dcae
       OCC_DEVELOPMENT_CONTROL_PLANE: kubernetes
       OCC_DEVELOPMENT_COMPUTE_DRIVER: kubernetes
       OCC_DEVELOPMENT_SANDBOX_DRIVER: openshell
@@ -41,43 +43,33 @@ jobs:
       - name: Start and check the disposable OpenShell stack (candidate)
         run: bash validation/scripts/qualification/gateway-target-version/run up candidate
       - name: Verify API, single worker, migration and mounted runtime (candidate)
+        id: ready
         run: bash validation/scripts/qualification/gateway-target-version/run attest candidate
-      - name: Prove durable version and Stop ordering (candidate)
-        id: candidate_test
-        run: bash validation/scripts/qualification/gateway-target-version/run stop candidate
-      - name: Tear down and verify run-owned resources (candidate)
-        id: candidate_down
+      - name: Verify preflight, commissioning refusal, replay and gap-free observation
+        id: commissioning
+        run: bash validation/scripts/qualification/gateway-target-version/run commissioning candidate
+      - name: Check budget for independent fixture cases
+        id: optional
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          if (( $(date +%s) - PROOF_START < 840 )); then echo 'admit=yes' >> "$GITHUB_OUTPUT"
+          else echo 'Commissioning: optional cases not run; budget reserved for cleanup'; fi
+      - name: Verify offline CLI remedies with exact test-only baseline overlay
+        if: ${{ !cancelled() && steps.optional.outputs.admit == 'yes' }}
+        run: bash validation/scripts/qualification/gateway-target-version/run remedy candidate
+      - name: Run seven registered PostgreSQL cases in the isolated test Pod
+        if: ${{ !cancelled() && steps.optional.outputs.admit == 'yes' }}
+        run: |
+          set -euo pipefail
+          budget=$((PROOF_START + 1420 - $(date +%s)))
+          if ((budget < 275)); then echo 'Commissioning: PostgreSQL cases not run; budget reserved for cleanup'; exit 0; fi
+          timeout --kill-after=5s "${budget}s" bash validation/scripts/qualification/gateway-target-version/placement-db-run measure
+      - name: Remove and verify the isolated PostgreSQL Pod and namespace
+        timeout-minutes: 2
+        if: ${{ always() && env.PROOF_START != '' }}
+        run: bash validation/scripts/qualification/gateway-target-version/placement-db-run cleanup
+      - name: Tear down the candidate stack and private fixtures
         if: ${{ always() && env.PROOF_START != '' }}
         timeout-minutes: 3
         run: bash validation/scripts/qualification/gateway-target-version/run down candidate
-      - name: Admit baseline only after candidate cleanup and with time for a second stack
-        id: budget
-        if: ${{ !cancelled() && steps.candidate_test.outcome == 'success' && steps.candidate_down.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          if (( $(date +%s) - PROOF_START < 750 )); then
-            echo 'admit=yes' >> "$GITHUB_OUTPUT"
-          else
-            echo 'Stop baseline: not run; reserved teardown and minimum stack budget'
-          fi
-      - name: Pin revision, chart and helper (baseline)
-        if: ${{ steps.budget.outputs.admit == 'yes' && success() }}
-        run: bash validation/scripts/qualification/gateway-target-version/run inputs baseline
-      - name: Build shipping CLI and controller, stage unchanged runtime (baseline)
-        if: ${{ steps.budget.outputs.admit == 'yes' && success() }}
-        run: bash validation/scripts/qualification/gateway-target-version/run images baseline
-      - name: Start and check the disposable OpenShell stack (baseline)
-        if: ${{ steps.budget.outputs.admit == 'yes' && success() }}
-        run: bash validation/scripts/qualification/gateway-target-version/run up baseline
-      - name: Verify API, single worker, migration and mounted runtime (baseline)
-        if: ${{ steps.budget.outputs.admit == 'yes' && success() }}
-        run: bash validation/scripts/qualification/gateway-target-version/run attest baseline
-      - name: Prove durable version and Stop ordering (baseline)
-        id: baseline_test
-        if: ${{ steps.budget.outputs.admit == 'yes' && success() }}
-        run: bash validation/scripts/qualification/gateway-target-version/run stop baseline
-      - name: Tear down and verify run-owned resources (baseline)
-        id: baseline_down
-        if: ${{ always() && steps.budget.outputs.admit == 'yes' }}
-        timeout-minutes: 3
-        run: bash validation/scripts/qualification/gateway-target-version/run down baseline

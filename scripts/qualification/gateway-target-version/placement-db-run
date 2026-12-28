@@ -9,21 +9,21 @@ trap finish EXIT
    ${GITHUB_REPOSITORY:-} == roboclaw-bot/openclaw-enterprise && ${GITHUB_ACTOR:-} == roboclaw-bot &&
    ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/heads/validation/gateway-import-check &&
    ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 && ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]*$ &&
-   ${GITHUB_RUN_ATTEMPT:-} =~ ^[1-9][0-9]*$ && ${PROOF_START:-} =~ ^[0-9]+$ &&
+   ${GITHUB_RUN_ATTEMPT:-} == 1 && ${PROOF_START:-} =~ ^[0-9]+$ &&
    -z ${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${KUBECONFIG:-}${OCC_SERVICE_KEY_FILE:-}${OCC_TEST_DATABASE_URL:-}${DATABASE_URL:-} ]]
 owner="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-parent="/tmp/version-proof-$owner"
+parent="/tmp/version-proof-$owner-candidate"
 root="$parent/placement-db"
 src="$root/placement-source"
 validation=$(realpath -e "$GITHUB_WORKSPACE/validation")
-expected_revision=fe5f0921d429d262ee791b6f470aee2d234898ef
+expected_revision=c5abb6b5524ee478789445455477c19c5a706c49
 [[ $(git -C "$validation" rev-parse HEAD) == "$GITHUB_SHA" && $CANDIDATE == "$expected_revision" ]]
 if [[ $1 == cleanup && ! -e $root ]]; then printf 'Placement DB: fixture not claimed\n'; exit 0; fi
 [[ -d $parent && -O $parent && $(realpath -e "$parent") == "$parent" && $(stat -c %a "$parent") == 700 && $(cat "$parent/owner") == "$owner" ]]
 invoke(){
   env -i PATH="$PATH" HOME="$root" TMPDIR="$root/tmp" CATALOG_SRC="$src" CATALOG_PROJECT="oce-catalog-$owner" CATALOG_ROOT="$root" CATALOG_RELEASE='' \
     OCC_DEVELOPMENT_STATE_DIRECTORY="$parent/state" node "$validation/scripts/qualification/gateway-target-version/placement-db.mjs" "$1" | \
-    grep --line-buffered -E '^(Placement DB: (stage=[a-z0-9-]{1,40}|failed stage=[a-z0-9-]{1,40}|isolated roles and 165 receipts verified|case=(immutable-placement-and-lease|status-refusal-projection) result=(pass|fail|absent)|tests qualified=(true|false) exit=([0-9]{1,3}|none) skipped=(0|nonzero-or-unknown)|category=(assertion|dependency|connection|permission|timeout|unclassified)|fixture database removed)|Catalog: (owned (Pod|namespace) absent|namespace (absent|not claimed)|stage=pod-delete-incomplete))$'
+    grep --line-buffered -E '^(Placement DB: (stage=[a-z0-9-]{1,40}|failed stage=[a-z0-9-]{1,40}|isolated roles and 166 receipts verified|case=(denial|outage|recovery|revocation|bounded-wait|gate-recheck|uncommissioned) result=(pass|fail|absent)|tests qualified=(true|false) exit=([0-9]{1,3}|none) skipped=(0|nonzero-or-unknown)|category=(assertion|dependency|connection|permission|timeout|unclassified)|frame=(postgres-agent-provisioning-member\.test\.ts|postgres-agent-provisioning-fixture\.ts|worker\.ts|postgres-work-queue\.ts|gateway-version-gate\.ts|wait-for\.ts):[1-9][0-9]{0,5}|fixture database removed)|Catalog: (owned (Pod|namespace) absent|namespace (absent|not claimed)|stage=pod-delete-incomplete))$'
 }
 case "$1" in
  measure)
@@ -34,7 +34,7 @@ case "$1" in
    stage=detached-queue-inputs
    git -C "$validation" merge-base --is-ancestor "$expected_revision" "$GITHUB_SHA"
    git -C "$validation" worktree add --quiet --detach "$src" "$expected_revision"
-   [[ $(git -C "$src" rev-parse 'HEAD^{tree}') == e8548f6aa5db111aed8b7661a503173730778302 &&
+   [[ $(git -C "$src" rev-parse 'HEAD^{tree}') == 2029588109e3ec36443a90717a1bef5afd93dcae &&
       $(git -C "$src" rev-parse "$expected_revision^{tree}") == "$CANDIDATE_TREE" &&
       $(git -C "$src" rev-parse 'HEAD:pnpm-lock.yaml') == baa8b43f4e8c44d18b6cd7cc515744c9198e0933 ]]
    stage=frozen-queue-dependencies
